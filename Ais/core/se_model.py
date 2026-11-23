@@ -35,9 +35,9 @@ class SEModelDataLoader:
     P_AUG_BRIGHTNESS = 0.1
     P_AUG_CONTRAST = 0.1
     P_AUG_NOISE = 0.1
-    P_AUG_SCALE = 0.0
+    P_AUG_SCALE = 0.33
     P_AUG_BLUR = 0.1
-    P_AUG_GAMMA = 0.0
+    P_AUG_GAMMA = 0.1
     # threads, not processes: workers share the training set's box cache, and numpy/scipy
     # release the GIL. 1 = the exact old single-generator pipeline.
     WORKERS = min(8, os.cpu_count() or 8)
@@ -77,7 +77,10 @@ class SEModelDataLoader:
         self.z_jitter = getattr(self.dataset, "z_jitter", 0)
         self.stored_depth = getattr(self.dataset, "stored_depth", self.box_depth)
 
-        idx_positive = self.dataset.positive_indices()
+        # 'positive' = foreground on the annotated slice. A slab label can also carry foreground on
+        # other slices; only a 3D slab model is trained on those, so it gets the wider list.
+        idx_positive_slab = self.dataset.positive_indices()
+        idx_positive = self.dataset.positive_indices(centre_only=True)
         if len(self.dataset.input_flavours) <= 1 or not hasattr(self.dataset, "flavour_coverage"):
             flavour_info = ""
         else:
@@ -93,13 +96,22 @@ class SEModelDataLoader:
         n_validation = int(self.validation_split * self.n_samples)
         self.idx_training_all = idx[n_validation:]
         self.idx_validation_all = idx[:n_validation]
-        self.idx_training_positive = [i for i in idx_positive if i in self.idx_training_all]
+        training_set = set(int(i) for i in self.idx_training_all)
+        self.idx_training_positive = [i for i in idx_positive if i in training_set]
+        self.idx_training_positive_slab = [i for i in idx_positive_slab if i in training_set]
 
     def get_sample(self, index, training=True):
         x, y = self.dataset.get_sample(index, training=training)   # x (H,W,stored), y (H,W,1) or (H,W,stored) slab
         if self.stored_depth == self.box_depth and not self.slab:
             return x, (y if y.shape[2] == 1 else y[:, :, self.stored_depth // 2][:, :, None])
         return self._crop(x, y, training)
+
+    def _flip_z_in_crop(self):
+        # A 2D-output model of even depth has no centre channel: the annotated slice sits at channel
+        # D//2, and a plain Z flip would move it to D//2 - 1 while the label stays put. So that flip
+        # is done in _crop, on a window shifted by one slice (which needs a stored jitter slice), and
+        # augment() leaves Z alone for these models.
+        return (not self.slab) and self.box_depth > 1 and self.box_depth % 2 == 0
 
     def _crop(self, x, y, training):
         # Crop the model-depth window from the stored (jittered) box. For a slab model the crop
@@ -109,7 +121,10 @@ class SEModelDataLoader:
         c = self.stored_depth // 2                                   # annotated slice in the stored box
         lo, hi = max(0, c - (D - 1)), min(maxoff, c)                 # offsets that keep it inside the crop
         o = int(np.random.randint(lo, hi + 1)) if (self.slab and training and maxoff > 0) else maxoff // 2
-        x = x[:, :, o:o + D]
+        if training and self._flip_z_in_crop() and o + 1 <= maxoff and np.random.randint(2):
+            x = x[:, :, o + 1:o + 1 + D][:, :, ::-1]                 # Z-flipped, annotated slice still at D//2
+        else:
+            x = x[:, :, o:o + D]
         r = self.stored_depth // 2 - o                              # annotated slice's index in the crop
         if self.slab:
             if y.shape[2] > 1:                                       # stored slab label: crop it like x
@@ -119,7 +134,7 @@ class SEModelDataLoader:
                 yl[:, :, r, 0] = y[:, :, 0]                          # real label only on the annotated slice
                 y = yl
         elif y.shape[2] > 1:                                         # 2D-output model: the annotated slice only
-            y = y[:, :, r][:, :, None]
+            y = y[:, :, self.stored_depth // 2][:, :, None]         # y is the uncropped stored slab: index it there, not at r
         return x, y
 
     @staticmethod
@@ -140,36 +155,32 @@ class SEModelDataLoader:
 
     @staticmethod
     def _augment_scale(x, y):
+        """Zoom in XY only (Z untouched) by 0.9-1.1x about the box centre, keeping the box size.
+        The label is resampled nearest-neighbour, so its values - 0, 1, ignore (2), or a soft
+        filament target - survive as they are; zooming out pads the image by reflection and the
+        label with ignore. y is (H, W, 1), or (H, W, D, 1) for a slab model."""
         factor = np.random.uniform(0.9, 1.1)
-        if np.isclose(factor, 1.0):
+        H, W, D = x.shape
+        zh, zw = int(round(H * factor)), int(round(W * factor))
+        if zh == H and zw == W:
             return x, y
 
-        H, W, D = x.shape
-
-        new_shape = np.round((x.shape[0] * factor, x.shape[1] * factor, x.shape[2])).astype(int)
-        zoomed_img = resize(x, new_shape, order=1, anti_aliasing=True)
-        zoomed_label = (resize(y, new_shape, order=0, anti_aliasing=False) > 0).astype(np.float32)
-
-        zh, zw, _ = zoomed_img.shape
+        y_shape = y.shape
+        y = y.reshape(H, W, -1)
+        x = resize(x, (zh, zw, D), order=1, anti_aliasing=factor < 1.0, preserve_range=True).astype(np.float32)
+        y = resize(y, (zh, zw, y.shape[2]), order=0, anti_aliasing=False, preserve_range=True).astype(np.float32)
 
         if factor < 1.0:
-            pad_h = H - zh
-            pad_w = W - zw
-
-            pad_top = pad_h // 2
-            pad_bottom = pad_h - pad_top
-            pad_left = pad_w // 2
-            pad_right = pad_w - pad_left
-
-            x = np.pad(zoomed_img, ((pad_top, pad_bottom), (pad_left, pad_right), (0, 0)), mode='reflect')
-            y = np.pad(zoomed_label, ((pad_top, pad_bottom), (pad_left, pad_right), (0, 0)), mode='constant', constant_values=2)
+            pad_h = (H - zh) // 2, H - zh - (H - zh) // 2
+            pad_w = (W - zw) // 2, W - zw - (W - zw) // 2
+            x = np.pad(x, (pad_h, pad_w, (0, 0)), mode='reflect')
+            y = np.pad(y, (pad_h, pad_w, (0, 0)), mode='constant', constant_values=2)
         else:
-            start_h = (zh - H) // 2
-            start_w = (zw - W) // 2
-            x = zoomed_img[start_h:start_h + H, start_w:start_w + W, :]
-            y = zoomed_label[start_h:start_h + H, start_w:start_w + W, :]
+            h0, w0 = (zh - H) // 2, (zw - W) // 2
+            x = x[h0:h0 + H, w0:w0 + W, :]
+            y = y[h0:h0 + H, w0:w0 + W, :]
 
-        return x, y
+        return x, y.reshape(y_shape)
 
     @staticmethod
     def _augment_blur(x, y):
@@ -185,14 +196,15 @@ class SEModelDataLoader:
 
     @staticmethod
     def _extra_augmentations(x, y):
+        # zoom first: its interpolation would otherwise smooth the noise added below
+        if np.random.uniform() < SEModelDataLoader.P_AUG_SCALE:
+            x, y = SEModelDataLoader._augment_scale(x, y)
         if np.random.uniform() < SEModelDataLoader.P_AUG_BRIGHTNESS:
             x, y = SEModelDataLoader._augment_brightness(x, y)
         if np.random.uniform() < SEModelDataLoader.P_AUG_CONTRAST:
             x, y = SEModelDataLoader._augment_contrast(x, y)
         if np.random.uniform() < SEModelDataLoader.P_AUG_NOISE:
             x, y = SEModelDataLoader._augment_gaussian_noise(x, y)
-        if np.random.uniform() < SEModelDataLoader.P_AUG_SCALE:
-            x, y = SEModelDataLoader._augment_scale(x, y)
         if np.random.uniform() < SEModelDataLoader.P_AUG_BLUR:
             x, y = SEModelDataLoader._augment_blur(x, y)
         if np.random.uniform() < SEModelDataLoader.P_AUG_GAMMA:
@@ -206,7 +218,7 @@ class SEModelDataLoader:
         if SEModelDataLoader.AUG_FLIP_XY[_]:
             x = np.flip(x, axis=0)
             y = np.flip(y, axis=0)
-        if SEModelDataLoader.AUG_FLIP_Z[_] and self.box_depth > 1:
+        if SEModelDataLoader.AUG_FLIP_Z[_] and self.box_depth > 1 and not self._flip_z_in_crop():
             x = np.flip(x, axis=2)             # x: (H,W,D) -> flip Z
             if y.ndim == 4:                    # slab label (H,W,D,1) -> flip Z too (keeps label aligned)
                 y = np.flip(y, axis=2)
@@ -225,7 +237,7 @@ class SEModelDataLoader:
     def training_generator(self, shard=0, n_shards=1):
         shard, n_shards = int(shard), int(n_shards)     # from_generator args arrive as np scalars
         order = np.array(self.idx_training_all)          # per-shard copies: shuffling shared
-        positives = np.array(self.idx_training_positive)  # arrays from N threads races
+        positives = np.array(self.idx_training_positive_slab if self.slab else self.idx_training_positive)  # arrays from N threads races
         k = 0
         while True:
             np.random.shuffle(order)
@@ -347,6 +359,8 @@ class SEModel:
         self.z_jitter = 0          # slab models: trained Z-position jitter (= reliable output half-range*2)
         self.tta = 1               # per-model test-time augmentation multiplicity (1-8)
         self.filament_diameter = None   # if set (px), `ais train --filament D` rewrites labels as soft D-diameter tubes (se_scnt.soften_labels)
+        self.training_history = []      # one dict per training session (settings + per-epoch metrics); stored in the .scnm metadata and appended to on every (re)train
+        self.train_command = None       # command line of the current training session, set by `ais train`; None = trained in the GUI
         self.data = None
         if not no_glfw:
             self.texture = Texture(format="r32f")
@@ -408,7 +422,8 @@ class SEModel:
                 'loss': self.loss,
                 'normalization': self.normalization,
                 'z_jitter': self.z_jitter,
-                'tta': self.tta
+                'tta': self.tta,
+                'training_history': self.training_history
             }
             with open(metadata_path, 'w') as f:
                 json.dump(metadata, f)
@@ -493,6 +508,7 @@ class SEModel:
                 self.normalization = metadata.get('normalization', None)  # absent => legacy
                 self.z_jitter = metadata.get('z_jitter', 0)
                 self.tta = metadata.get('tta', 1)
+                self.training_history = metadata.get('training_history', [])   # absent => model predates the log
 
                 # a CLI-trained model keeps a default model colour; if its title matches a feature
                 # in the active library, adopt that feature's colour (don't touch custom colours).
@@ -573,13 +589,43 @@ class SEModel:
                 if training_steps == 0:
                     cfg.set_error(ValueError("No training samples available. Aborting."), "Could not train model - see details below.")
 
-                callbacks = [TrainingProgressCallback(process, training_steps * self.n_copies, self.batch_size, self), StopTrainingCallback(process.stop_request)]
+                # Training log: one entry per session, appended to whatever history the model
+                # already carries (loaded from its .scnm), so retraining keeps the full record.
+                session = {
+                    'started': datetime.datetime.now().isoformat(timespec='seconds'),
+                    'finished': None,
+                    'command': self.train_command if self.train_command else 'Ais GUI',
+                    'ais_version': cfg.version,
+                    'training_data': self.train_data_path,
+                    'n_samples': int(len(loader)),
+                    'arch': self.get_model_title(),
+                    'box_size': int(loader.box_shape),
+                    'box_depth': int(loader.box_depth),
+                    'apix': float(loader.apix),
+                    'epochs': int(self.epochs),
+                    'batch_size': int(loader.batch_size),
+                    'steps_per_epoch': int(training_steps * self.n_copies),
+                    'learning_rate': float(learning_rate),
+                    'copies': int(self.n_copies),
+                    'excess_negative': self.excess_negative,
+                    'validation_split': float(validation_split),
+                    'extra_augmentations': bool(extra_augmentations),
+                    'filament_diameter': self.filament_diameter,
+                    'xla': bool(xla),
+                    'metrics': []    # one dict per completed epoch
+                }
+                self.training_history.append(session)
+
+                # the log callback goes before the external ones, so a checkpoint saved at the
+                # end of an epoch already contains that epoch's metrics.
+                callbacks = [TrainingProgressCallback(process, training_steps * self.n_copies, self.batch_size, self), StopTrainingCallback(process.stop_request), TrainingLogCallback(session)]
                 if not external_callbacks is None:
                     callbacks += external_callbacks
 
                 try:
                     self.model.fit(training_generator, steps_per_epoch=training_steps * self.n_copies, validation_data=validation_generator, validation_steps=validation_steps, epochs=self.epochs, validation_freq=1, callbacks=callbacks)
                 finally:
+                    session['finished'] = datetime.datetime.now().isoformat(timespec='seconds')
                     if xla:
                         del self.model.call
                         self.model.train_function = None
@@ -745,6 +791,28 @@ class SEModel:
         count[count == 0] = 1
         out_image = out_image / count
         return out_image[plw:plw + w, plh:plh + h]   # crop the reflect padding back off
+
+    @staticmethod
+    def slab_stride(depth, z_stride=None, jitter_half=0):
+        """Z step between consecutive slabs of a 3D model = how many (central) slices each slab
+        contributes. Default depth // 2. Never more than the depth, nor than the range of output
+        positions that training supervised ([centre +/- jitter_half]; outside it the output is
+        garbage). A model trained without jitter (jitter_half 0) is not restricted that way."""
+        stride = depth // 2 if z_stride is None else int(z_stride)
+        if jitter_half > 0:
+            stride = min(stride, 2 * int(jitter_half))
+        return max(1, min(stride, int(depth)))
+
+    @staticmethod
+    def reflect_z(indices, n):
+        """Map slice indices that fall outside [0, n) back inside by mirroring at the ends (as
+        np.pad's 'reflect'), so a slab reaching past the top or bottom of a volume still gets data."""
+        indices = np.asarray(indices)
+        if n <= 1:
+            return np.zeros_like(indices)
+        period = 2 * (n - 1)
+        m = np.mod(indices, period)
+        return np.where(m >= n, period - m, m)
 
     def is_3d(self):
         # a slab model has a rank-5 input (Y, X, Z, C); these always tile at inference
@@ -1118,6 +1186,27 @@ class TrainingProgressCallback(Callback):
             if logs is not None and 'loss' in logs:
                 self.se_model.loss = logs['loss']
         self.se_model.update_info()
+
+
+class TrainingLogCallback(Callback):
+    """Appends each epoch's metrics to a training-session dict (see SEModel.training_history)."""
+
+    def __init__(self, session):
+        super().__init__()
+        self.session = session
+        self.t0 = None
+
+    def on_train_begin(self, logs=None):
+        self.t0 = time.time()
+
+    def on_epoch_end(self, epoch, logs=None):
+        entry = {'epoch': int(epoch) + 1, 'time': round(time.time() - (self.t0 or time.time()), 1)}
+        for k, v in (logs or {}).items():
+            try:
+                entry[k] = float(v)
+            except (TypeError, ValueError):
+                pass
+        self.session['metrics'].append(entry)
 
 
 class StopTrainingCallback(Callback):

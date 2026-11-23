@@ -45,7 +45,14 @@ def masked_bce(y_true, y_pred, border=0, ignore_label=2.0, epsilon=1e-6):
 
 
 def masked_dice(y_true, y_pred, border=0, ignore_label=2.0, epsilon=1e-6):
-    """Soft Dice loss computed over the non-ignore pixels (see masked_bce re: border)."""
+    """Soft Dice loss computed over the non-ignore pixels (see masked_bce re: border).
+
+    A batch without any labelled foreground scores a loss of 0: Dice is undefined there, and with
+    the small epsilon it used to come out as ~1 whatever the prediction (unless the predictions
+    summed to < epsilon, which rewarded driving negatives to exactly zero). That put a noisy floor
+    under the logged loss - the share of all-negative batches - while giving next to no gradient.
+    Negatives are left to the BCE term. Under a multi-GPU strategy the 'batch' is one replica's.
+    """
     y_true, y_pred = _crop_border(y_true, y_pred, border)
     y_true = tf.cast(y_true, tf.float32)
     y_pred = tf.cast(y_pred, tf.float32)
@@ -55,12 +62,12 @@ def masked_dice(y_true, y_pred, border=0, ignore_label=2.0, epsilon=1e-6):
 
     y_true_f = tf.reshape(y_true_clean * mask, [-1])
     y_pred_f = tf.reshape(y_pred * mask, [-1])
-    valid = tf.reduce_sum(tf.reshape(mask, [-1]))
+    foreground = tf.reduce_sum(y_true_f)   # 0 for an all-negative (or all-ignore) batch
 
     numerator = 2.0 * tf.reduce_sum(y_true_f * y_pred_f)
     denominator = tf.reduce_sum(y_true_f + y_pred_f)
 
-    dice_coeff = tf.where(tf.equal(valid, 0.0), 1.0, (numerator + epsilon) / (denominator + epsilon))
+    dice_coeff = tf.where(tf.equal(foreground, 0.0), 1.0, (numerator + epsilon) / (denominator + epsilon))
     return 1.0 - dice_coeff
 
 

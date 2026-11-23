@@ -1,4 +1,4 @@
-import os, sys, time, math, shutil, multiprocessing, glob, itertools, glfw, mrcfile, json, random, fnmatch
+import os, sys, time, math, shutil, shlex, multiprocessing, glob, itertools, glfw, mrcfile, json, random, fnmatch
 from collections import Counter
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'  # suppress TF C++ INFO and WARNING before import
 from Ais.core.se_frame import SEFrame
@@ -101,32 +101,25 @@ def _tile_starts(n, tile, stride):
 
 
 def _infer_slab(model, vi, depth, z_start, z_end, jitter_half=0, tile=None, overlap=None, z_stride=None):
-    """Slab (3D) inference for a model that emits a full Z-slab: tile [z_start, z_end) into
-    overlapping depth-`depth` slabs AND tile each slab in XY, run each tile, and blend. Each slab
-    slice is weighted by a trapezoid peaking over the trained reliable range [center +/- jitter_half]
-    (uniform if jitter_half == 0); in XY only each tile's centre contributes, its `overlap` border
-    being covered by the neighbouring tile's centre (same scheme as the GUI's boxes_to_slice).
-    Z tiling is not configurable - the slab depth is the model's. One tile per model call.
+    """Slab (3D) inference for a model that emits a full Z-slab: cover [z_start, z_end) with
+    depth-`depth` slabs AND tile each slab in XY, run each tile, and stitch.
+
+    In Z, slabs step by `stride` slices and each contributes only its central `stride` slices, so
+    every output slice comes from exactly one slab, where it sits as far from the slab's top and
+    bottom (zero-padded, one-sided context) as the stride allows: stride 8 at depth 24 keeps the
+    middle 8, with 8 slices of context on either side. The stride is the model's depth // 2 unless
+    z_stride is given, and is capped by SEModel.slab_stride to the output positions that training
+    supervised. Slabs that reach past the top or bottom of the volume are filled by reflection.
+
+    In XY only each tile's centre contributes, its `overlap` border being covered by the
+    neighbouring tile's centre (same scheme as the GUI's boxes_to_slice). One tile per model call.
     tile < 0 disables XY tiling: the whole plane goes through in one piece, as it used to.
     vi is (Z, Y, X); slices outside [z_start, z_end) are left at 0."""
     nz, ny, nx = vi.shape
-    stride = max(1, depth // 2) if z_stride is None else max(1, min(int(z_stride), depth))   # default 50% Z overlap
-    if nz <= depth:
-        starts = [0]
-    else:
-        hi_start = max(0, min(z_end, nz) - depth)
-        starts = list(range(min(z_start, hi_start), hi_start + 1, stride))
-        if starts[-1] != hi_start:
-            starts.append(hi_start)
-
-    # only the trained output positions [centre +/- jitter_half] contribute; positions outside that
-    # range were never supervised (they saturate to garbage/all-ones), so weight them 0. Volume
-    # top/bottom slices that only have untrained coverage then come out 0 (trims the all-ones margins).
-    if jitter_half > 0:
-        d = np.abs(np.arange(depth) - depth // 2)
-        w = (d <= jitter_half).astype(np.float32)
-    else:
-        w = np.ones(depth, dtype=np.float32)
+    stride = SEModel.slab_stride(depth, z_stride, jitter_half)
+    lead = (depth - stride) // 2                      # slab index of the first slice it contributes
+    z_start, z_end = max(0, z_start), min(z_end, nz)
+    starts = list(range(z_start - lead, z_end - lead, stride))   # slab z0; may lie outside the volume
 
     # ---- XY tiling: reflect-pad so boundary tiles see real context, then cover the padded plane
     # with tile-sized windows. vi arrives already padded by _pad_volume; `context` adds the border
@@ -157,9 +150,7 @@ def _infer_slab(model, vi, depth, z_start, z_end, jitter_half=0, tile=None, over
 
     def _padded_slab(z0):
         if _cache['z0'] != z0:
-            s = vi[z0:z0 + depth]
-            if s.shape[0] < depth:      # volume thinner than one slab
-                s = np.pad(s, ((0, depth - s.shape[0]), (0, 0), (0, 0)), mode='reflect')
+            s = vi[SEModel.reflect_z(np.arange(z0, z0 + depth), nz)]   # reflects past the volume's ends
             _cache['z0'], _cache['slab'] = z0, np.pad(s, ((0, 0), (ply, phy), (plx, phx)), mode='reflect')
         return _cache['slab']
 
@@ -174,19 +165,19 @@ def _infer_slab(model, vi, depth, z_start, z_end, jitter_half=0, tile=None, over
             for y0 in _tile_starts(py, ty, ty - 2 * margin)
             for x0 in _tile_starts(px, tx, tx - 2 * margin)]
 
-    # every XY tile runs for every Z slab, so coverage separates: cnt[z,y,x] = cnt_z[z] * cnt_xy[y,x]
+    # every XY tile runs for every Z slab and each slice belongs to one slab, so the coverage
+    # count depends on (y, x) only
     acc = np.zeros_like(vi, dtype=np.float32)
-    cnt_z = np.zeros(nz, dtype=np.float32)
     cnt_xy = np.zeros((ny, nx), dtype=np.float32)
-    seen_z, seen_xy = set(), set()
+    seen_xy = set()
 
     for z0, y0, x0 in jobs:
         slab = _padded_slab(z0)[:, y0:y0 + ty, x0:x0 + tx]
         inp = np.transpose(slab, (1, 2, 0))[np.newaxis, ..., np.newaxis]   # (1, tile, tile, depth, 1)
         out = np.squeeze(model(inp, training=False).numpy(), axis=(0, -1))   # (tile, tile, depth)
 
-        z1 = min(z0 + depth, nz)
-        d = z1 - z0
+        # volume slices this slab contributes: its central `stride`, clipped to the requested range
+        a0, a1 = max(z0 + lead, z_start), min(z0 + lead + stride, z_end)
         # tile spans padded rows [y0, y0+tile) -> unpadded [y0-ply, ...); clip to the real plane
         oy, ox = y0 - ply, x0 - plx
         sy0, sy1 = max(0, oy), min(ny, oy + ty)
@@ -195,24 +186,16 @@ def _infer_slab(model, vi, depth, z_start, z_end, jitter_half=0, tile=None, over
             continue
         ty0, tx0 = sy0 - oy, sx0 - ox
         m = mask[ty0:ty0 + (sy1 - sy0), tx0:tx0 + (sx1 - sx0)]
-        o = np.transpose(out, (2, 0, 1))[:d, ty0:ty0 + (sy1 - sy0), tx0:tx0 + (sx1 - sx0)]
-        acc[z0:z1, sy0:sy1, sx0:sx1] += w[:d, None, None] * m[None, :, :] * o
-        # each distinct tile / slab start contributes to its count exactly once, even though the
-        # same z0 recurs across tiles and the same tile across slabs
+        o = np.transpose(out, (2, 0, 1))[a0 - z0:a1 - z0, ty0:ty0 + (sy1 - sy0), tx0:tx0 + (sx1 - sx0)]
+        acc[a0:a1, sy0:sy1, sx0:sx1] += m[None, :, :] * o
+        # each distinct tile contributes to the count exactly once, though it recurs across slabs
         if (y0, x0) not in seen_xy:
             cnt_xy[sy0:sy1, sx0:sx1] += m
             seen_xy.add((y0, x0))
-        if z0 not in seen_z:
-            cnt_z[z0:z1] += w[:d]
-            seen_z.add(z0)
 
     si = np.zeros_like(vi, dtype=np.float32)
-    for z in range(nz):   # per-slice, so the (nz, ny, nx) denominator is never materialised
-        if cnt_z[z] > 0:
-            dz = cnt_z[z] * cnt_xy
-            np.divide(acc[z], dz, out=si[z], where=dz > 0)
-    si[:z_start] = 0.0
-    si[z_end:] = 0.0
+    for z in range(z_start, z_end):   # per-slice, so the (nz, ny, nx) denominator is never materialised
+        np.divide(acc[z], cnt_xy, out=si[z], where=cnt_xy > 0)
     return si
 
 
@@ -636,16 +619,26 @@ def train_model(training_data, output_directory, architecture=None, epochs=50, b
     architecture = resolve_model_architecture(architecture)
 
     class CheckpointCallback(keras.callbacks.Callback):
+        """Saves the model whenever an epoch is the best so far. 'Best' is the highest F1 of the
+        epoch's precision and recall; ties, and models without those metrics, fall back to the
+        lowest loss. The raw epoch loss is a poor ranking signal: on a plateau it mostly reflects
+        how many all-negative batches the epoch drew, and it can drop while recall collapses."""
+
         def __init__(self, se_model, path):
             super().__init__()
             self.se_model = se_model
             self.path = path
-            self.best_loss = 1e9
+            self.best_score = None
 
         def on_epoch_end(self, epoch, logs=None):
-            loss = logs.get('loss', None)
-            if loss is not None and loss < self.best_loss:
-                self.best_loss = loss
+            logs = logs or {}
+            loss, p, r = logs.get('loss'), logs.get('precision'), logs.get('recall')
+            if loss is None:
+                return
+            f1 = 2.0 * p * r / (p + r) if (p is not None and r is not None and (p + r) > 0) else 0.0
+            score = (float(f1), -float(loss))
+            if self.best_score is None or score > self.best_score:
+                self.best_score = score
                 self.se_model.save(self.path)
 
     # training_data may be a single path or several; multiple .scnt files are pooled during training.
@@ -689,9 +682,12 @@ def train_model(training_data, output_directory, architecture=None, epochs=50, b
     model.excess_negative = int((100 * negatives) - 100)
     model.n_copies = copies
     model.filament_diameter = filament
+    # recorded in the model's training history (inside the .scnm), together with per-epoch metrics
+    model.train_command = shlex.join([os.path.splitext(os.path.basename(sys.argv[0]))[0]] + sys.argv[1:])
 
     os.environ["CUDA_VISIBLE_DEVICES"] = gpus
-    checkpoint_callback = CheckpointCallback(model, os.path.join(output_directory, f"{model.title}{cfg.filetype_semodel}"))
+    file_path = os.path.join(output_directory, f"{model.title}{cfg.filetype_semodel}")
+    checkpoint_callback = CheckpointCallback(model, file_path)
     # train() spawns a worker thread; the strategy scope must be entered inside that thread
     # (in _train, around build/compile/fit), not here. Wrapping the thread-spawning train()
     # call did nothing for the off-thread fit, and on the -m path clear_session() ran inside
@@ -701,13 +697,16 @@ def train_model(training_data, output_directory, architecture=None, epochs=50, b
 
     while model.background_process_train.progress < 1.0:
         time.sleep(0.2)
+    model.background_process_train.thread.join(timeout=120.0)   # let the training thread finish (its last save included)
 
-    time.sleep(10.0)
-    file_path = os.path.join(output_directory, f"{model.title}{cfg.filetype_semodel}")
-    model.load(os.path.join(output_directory, f"{model.title}{cfg.filetype_semodel}"))
+    # reload the best checkpoint's weights, but keep the in-memory training history: the
+    # checkpoint's copy stops at the best epoch, the in-memory one covers the whole session.
+    training_history = model.training_history
+    model.load(file_path)
+    model.training_history = training_history
     model.toggle_inference()
     model.save(file_path)
-    print(f"\nDone training {os.path.join(output_directory, f'{model.title}{cfg.filetype_semodel}')}")
+    print(f"\nDone training {file_path}")
 
 
 def _pick_tomo(tomo_path, output_path, margin, threshold, binning, spacing, size, spacing_px, size_px, verbose, filament=False, filament_length=500.0, filament_length_px=None, centroid=False, min_particles=0, twist_per_sample=0.0, orient=None, orient_sign='z'):

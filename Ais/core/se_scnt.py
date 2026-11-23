@@ -597,12 +597,19 @@ class ScntTrainingSet:
                 m.set_data(np.ascontiguousarray(soft, dtype=np.float32))
         self._label_cache.clear()
 
-    def positive_indices(self):
-        out = []
-        for i, h in enumerate(self.hashes):
-            if np.any(self._read_label(h) == 1):
-                out.append(i)
-        return out
+    def positive_indices(self, centre_only=False):
+        """Samples with foreground anywhere in the stored label, or (centre_only) on the annotated
+        slice - what a 2D-output model is actually trained on when the label is a slab."""
+        if getattr(self, '_positives', None) is None:   # one pass over the labels serves both
+            anywhere, centre = [], []
+            for i, h in enumerate(self.hashes):
+                y = self._read_label(h)
+                if np.any(y == 1):
+                    anywhere.append(i)
+                    if y.ndim == 2 or np.any(y[y.shape[0] // 2] == 1):
+                        centre.append(i)
+            self._positives = (anywhere, centre)
+        return list(self._positives[1 if centre_only else 0])
 
     def get_sample(self, index, training=True):
         h = self.hashes[index]
@@ -707,11 +714,11 @@ class PooledTrainingSet:
         for s in self.sets:
             s.soften_labels(diameter)
 
-    def positive_indices(self):
+    def positive_indices(self, centre_only=False):
         out = []
         offset = 0
         for s in self.sets:
-            out.extend(offset + li for li in s.positive_indices())
+            out.extend(offset + li for li in s.positive_indices(centre_only))
             offset += s.n_samples
         return out
 
@@ -768,7 +775,7 @@ class LegacyTiffTrainingSet:
         self.normalization = None   # legacy per-box
         self.sources = {}
 
-    def positive_indices(self):
+    def positive_indices(self, centre_only=False):   # labels are single slices: both mean the same
         return [i for i in range(self.n_samples) if np.any(self._y[i] == 1)]
 
     def get_sample(self, index, training=True):

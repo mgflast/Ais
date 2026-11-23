@@ -5092,36 +5092,23 @@ class QueuedExport:
                 m_norm = global_stats(mrcd) if cfg.settings["NORMALIZATION"] == "global" else None
                 bottom, top = self.dataset.export_bottom, self.dataset.export_top
                 if m.is_3d():
-                    # strided-Z slab inference (like the CLI's _infer_slab): step Z by depth//2, run a
-                    # FULL slab per step and overlap-blend, instead of re-running the model per output
-                    # slice. ~depth/stride fewer forward passes. Only the trained output positions
-                    # [centre +/- z_jitter/2] contribute (top-hat), so untrained margins come out 0.
+                    # strided-Z slab inference (like the CLI's _infer_slab): step Z by `stride` and keep
+                    # each slab's central `stride` slices, so every exported slice comes from one slab
+                    # in which it sits away from the slab's top and bottom. Slabs reaching past the
+                    # ends of the volume are filled by reflection.
                     depth = m.model_depth
-                    stride = max(1, depth // 2)
-                    jitter_half = m.z_jitter // 2
-                    wz = ((np.abs(np.arange(depth) - depth // 2) <= jitter_half).astype(np.float32)
-                          if jitter_half > 0 else np.ones(depth, dtype=np.float32))
-                    acc = np.zeros((n_slices, rx[1] - rx[0], ry[1] - ry[0]), dtype=np.float32)
-                    cnt = np.zeros(n_slices, dtype=np.float32)
-                    hi = max(0, min(top, n_slices) - depth)
-                    starts = list(range(max(0, bottom - depth // 2), hi + 1, stride))
-                    if not starts or starts[-1] != hi:
-                        starts.append(hi)
-                    for z0 in starts:
+                    stride = SEModel.slab_stride(depth, None, m.z_jitter // 2)
+                    lead = (depth - stride) // 2
+                    z_lo, z_hi = max(0, bottom), min(top, n_slices)
+                    out = np.zeros((n_slices, rx[1] - rx[0], ry[1] - ry[0]), dtype=np.float32)   # outside the exported Z range stays 0
+                    for z0 in range(z_lo - lead, z_hi - lead, stride):
                         self.check_stop_request()
-                        window = mrcd[z0:z0 + depth, rx[0]:rx[1], ry[0]:ry[1]]
-                        if window.shape[0] < depth:
-                            window = np.pad(window, ((0, depth - window.shape[0]), (0, 0), (0, 0)), mode='reflect')
+                        window = mrcd[SEModel.reflect_z(np.arange(z0, z0 + depth), n_slices), rx[0]:rx[1], ry[0]:ry[1]]
                         slab = m.apply_to_slab(window, self.dataset.pixel_size, norm_stats=m_norm)   # (depth, Y, X)
-                        z1 = min(z0 + depth, n_slices)
-                        acc[z0:z1] += wz[:z1 - z0, None, None] * slab[:z1 - z0]
-                        cnt[z0:z1] += wz[:z1 - z0]
+                        a0, a1 = max(z0 + lead, z_lo), min(z0 + lead + stride, z_hi)
+                        out[a0:a1] = np.clip(slab[a0 - z0:a1 - z0], 0.0, 1.0)
                         n_slices_complete += stride
                         self.process.set_progress(min([0.999, n_slices_complete / n_slices_total]))
-                    sel = cnt > 0
-                    acc[sel] /= cnt[sel][:, None, None]
-                    out = np.zeros_like(acc)
-                    out[bottom:top] = np.clip(acc[bottom:top], 0.0, 1.0)   # only the exported Z range; rest stays 0
                     segmentations[m_idx, :, rx[0]:rx[1], ry[0]:ry[1]] = (out * 255).astype(np.uint8)
                 else:
                     for j in range(bottom, top):

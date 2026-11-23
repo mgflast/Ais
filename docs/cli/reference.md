@@ -129,7 +129,7 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | `--center` | Percentage of the volume depth (Z) to process, centred on the middle. E.g. `--center 50` segments only the central half. Default 100, reduce for speed. |
 | `--tile` | XY tile size (px) for 3D models. Default 512, rounded down to a multiple of 32; `-1` disables tiling. Ignored by 2D and 2.5D models. |
 | `--overlap` | Overlap (px) discarded at each side of an XY tile for 3D models. Default 64; raise it if tile seams are visible. |
-| `--stride` | Z stride (slices) between consecutive slabs for 3D models. Default: half the model depth. Smaller strides average more slab predictions per slice, giving smoother output in Z at proportionally higher cost: stride 1 is depth/2 times slower than the default. Ignored by 2D and 2.5D models. |
+| `--stride` | Z stride (slices) between consecutive slabs for 3D models. Default: half the model depth. Each slab contributes its central `stride` slices, so a smaller stride means every output slice is predicted with more Z context on either side (stride 8 at depth 24: the middle 8 slices, with 8 slices of context above and below), at proportionally higher cost: stride 1 is depth/2 times slower than the default. Capped at the model depth and at the Z range the model was trained on. Ignored by 2D and 2.5D models. |
 
 ### Running on multiple nodes
 
