@@ -12,7 +12,7 @@ Two on-disk formats share the .scnt extension:
         sources.json           { "<hash>": { aisTomogramName, ...coords... } }
         x_main/<hash>.mrc      input boxes for the annotated flavour, (D, H, W) float32
         x_<flavour>/<hash>.mrc  (optional) additional input flavours, same hashes
-        y/<hash>.mrc           labels, (H, W) float32, values {0, 1, 2}
+        y/<hash>.mrc           labels, (H, W) or (D, H, W), values {0, 1, 2}; int8 or float32
 
     Any directory whose name starts with "x_" is treated as an input flavour at
     training time, so end users can drop in their own flavours (e.g. x_wbp/)
@@ -187,117 +187,38 @@ def _mask_label(label, validity, margin_per_side):
     return label
 
 
-def extract_feature_samples(tomo_stem, flavour_data, annotated_flavour,
-                            feature, box_size, box_depth, is_negative=False,
-                            tomo_path=None, on_box=None):
-    """Extract all boxes for one feature of one annotated tomogram.
-
-    flavour_data : dict {flavour_name -> 3D ndarray/memmap (Z, Y, X)}; must contain
-                   annotated_flavour. Extra entries (e.g. x_iso) are additional flavours.
-    is_negative  : if True, the label is all-background (used for negative examples).
-
-    Returns a list of sample dicts: {hash, inputs:{flavour:(D,H,W)}, label:(H,W), source}.
-    """
+def box_validity(y, x, box_size, ydim, xdim):
+    """The in-image mask extract_box returns for this box, from the image dimensions alone."""
     box_size = int(box_size)
-    box_depth = int(box_depth)
-    samples = []
-    box_coordinates = [(z, b[0], b[1]) for z in feature.boxes if feature.boxes[z] for b in feature.boxes[z]]
-    annotation_box_size = int(getattr(feature, 'box_size', box_size))
-    margin_per_side = max(0, (box_size - annotation_box_size) // 2)
-    n_slices = flavour_data[annotated_flavour].shape[0]
+    y0, x0 = y - box_size // 2, x - box_size // 2
+    validity = np.zeros((box_size, box_size), dtype=np.float32)
+    validity[max(-y0, 0):max(min(ydim - y0, box_size), 0), max(-x0, 0):max(min(xdim - x0, box_size), 0)] = 1
+    return validity
 
-    for z, x, y in box_coordinates:
-        # validity comes from the annotated flavour (all flavours share dimensions)
-        _, validity = extract_box(flavour_data[annotated_flavour], z, y, x, box_size, box_depth, n_slices)
 
-        inputs = {}
-        for flavour, data in flavour_data.items():
-            if data.shape != flavour_data[annotated_flavour].shape:
-                continue  # skip a flavour whose volume does not match the annotated one
-            box, _ = extract_box(data, z, y, x, box_size, box_depth, n_slices)
-            inputs[flavour] = box
-
-        if is_negative or z not in feature.slices or feature.slices[z] is None:
-            label = np.zeros((box_size, box_size), dtype=np.float32)
-        elif box_depth > 1:
-            label = extract_label_slab(feature, z, y, x, box_size, box_depth, n_slices)
-        else:
-            label = extract_label(feature, z, y, x, box_size).astype(np.float32)
-        label = _mask_label(label, validity, margin_per_side)
-
-        h = make_id(tomo_stem, feature.title, z, y, x)
-        samples.append({
-            'hash': h,
-            'inputs': inputs,
-            'label': label,
-            'source': {
-                'aisTomogramName': tomo_stem,
-                'aisTomogramPath': os.path.abspath(tomo_path) if tomo_path else '',
-                'aisBoxCoordinateZ': int(z),
-                'aisBoxCoordinateY': int(y),
-                'aisBoxCoordinateX': int(x),
-                'aisBoxSizeAnnotate': int(annotation_box_size),
-                'aisBoxSizeExtracted': int(box_size),
-                'aisFeatureName': feature.title,
-                'aisNegative': bool(is_negative),
-            },
-        })
-        if on_box is not None:
-            on_box()
-
-    return samples
+def write_label(path, label_patch, validity, margin_per_side, out_box_size, apix):
+    """Finish one box's label (None = all background) and write it: mask the padding and the
+    unannotated margin, resample XY to out_box_size, store as 8-bit when it only holds 0/1/2."""
+    if label_patch is None:
+        label = np.zeros(validity.shape, dtype=np.float32)
+    else:
+        label = np.array(label_patch, dtype=np.float32)
+    label = _mask_label(label, validity, margin_per_side)
+    if label.ndim == 2:
+        label = _scale_xy(label[None, :, :], out_box_size, anti_aliasing=False)[0]
+    else:
+        label = _scale_xy(label, out_box_size, anti_aliasing=False)
+    as_int = label.astype(np.int8)
+    label = as_int if np.array_equal(as_int, label) else label.astype(np.float32)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with mrcfile.new(path, overwrite=True) as m:
+        m.set_data(np.ascontiguousarray(label))
+        m.voxel_size = apix
 
 
 # --------------------------------------------------------------------------- #
 # writing
 # --------------------------------------------------------------------------- #
-
-def write_training_set(path, samples, apix, features,
-                       annotated_flavour=DEFAULT_ANNOTATED_FLAVOUR, progress_cb=None):
-    """Write a list of sample dicts (see extract_feature_samples) as a new-format
-    .scnt tar archive. apix is the final pixel size of the extracted boxes (Angstrom).
-    box_size / box_depth are derived from the data so metadata always matches the files."""
-    if not samples:
-        raise ValueError("write_training_set called with no samples.")
-    input_flavours = sorted({f for s in samples for f in s['inputs']})
-    sources = {s['hash']: s['source'] for s in samples}
-    box_size = int(samples[0]['label'].shape[-1])
-    box_depth = int(next(iter(samples[0]['inputs'].values())).shape[0])
-
-    with tempfile.TemporaryDirectory() as tmp:
-        for flavour in input_flavours:
-            os.makedirs(os.path.join(tmp, flavour), exist_ok=True)
-        os.makedirs(os.path.join(tmp, LABEL_DIR), exist_ok=True)
-
-        n = len(samples)
-        for i, s in enumerate(samples):
-            for flavour, vol in s['inputs'].items():
-                with mrcfile.new(os.path.join(tmp, flavour, s['hash'] + '.mrc'), overwrite=True) as m:
-                    m.set_data(np.ascontiguousarray(vol, dtype=np.float32))
-                    m.voxel_size = apix
-            with mrcfile.new(os.path.join(tmp, LABEL_DIR, s['hash'] + '.mrc'), overwrite=True) as m:
-                m.set_data(np.ascontiguousarray(s['label'], dtype=np.float32))
-                m.voxel_size = apix
-            if progress_cb is not None and n:
-                progress_cb((i + 1) / n)
-
-        metadata = {
-            'format_version': FORMAT_VERSION,
-            'apix': float(apix),
-            'box_size': int(box_size),
-            'box_depth': int(box_depth),
-            'features': list(features),
-            'n_samples': len(samples),
-            'input_flavours': input_flavours,
-            'annotated_flavour': annotated_flavour,
-        }
-        with open(os.path.join(tmp, 'metadata.json'), 'w') as f:
-            json.dump(metadata, f, indent=2)
-        with open(os.path.join(tmp, 'sources.json'), 'w') as f:
-            json.dump(sources, f, indent=2)
-
-        _tar_directory(tmp, path)
-
 
 def _tar_directory(src_dir, out_path):
     """Pack the whole contents of src_dir into an (uncompressed) tar at out_path."""
@@ -344,8 +265,9 @@ def extract_box_task(task):
 
     task keys: group, hash, flavour_paths{name:path}, annotated_flavour, z, y, x,
                box_size (NATIVE extraction size in px), out_box_size (final size after resampling
-               to the target apix), box_depth, label_patch (ndarray or None), is_negative,
-               margin_per_side (in native px), source.
+               to the target apix), box_depth, source; and, unless the caller already wrote the
+               label into the staging dir: label_patch (ndarray or None), is_negative,
+               margin_per_side (in native px).
     ctx keys (via init_extract_worker): staging_root, apix (the target pixel size).
     The box is extracted at the tomogram's native scale, then resampled in XY to out_box_size
     (Z preserved) so every box lands at the target apix regardless of the tomogram's own apix.
@@ -381,24 +303,17 @@ def extract_box_task(task):
             m.voxel_size = apix
         wrote_any = True
 
+    label_path = os.path.join(group_dir, LABEL_DIR, task['hash'] + '.mrc')
     if validity is None or not wrote_any:
+        if os.path.exists(label_path):   # a label written ahead by the caller would count as a sample
+            os.remove(label_path)
         return None  # annotated flavour missing - cannot build a usable sample
 
-    if task['is_negative'] or task['label_patch'] is None:
-        label = np.zeros((box_size, box_size), dtype=np.float32)
-    else:
-        label = np.array(task['label_patch'], dtype=np.float32)
-    label = _mask_label(label, validity, task['margin_per_side'])
-    if label.ndim == 2:
-        label = _scale_xy(label[None, :, :], out_box_size, anti_aliasing=False)[0]
-    else:
-        label = _scale_xy(label, out_box_size, anti_aliasing=False)
-
-    y_dir = os.path.join(group_dir, LABEL_DIR)
-    os.makedirs(y_dir, exist_ok=True)
-    with mrcfile.new(os.path.join(y_dir, task['hash'] + '.mrc'), overwrite=True) as m:
-        m.set_data(np.ascontiguousarray(label, dtype=np.float32))
-        m.voxel_size = apix
+    # `ais extract` writes the label itself while scanning (so labels never queue up in RAM) and
+    # sends no label_patch; the GUI export still passes one.
+    if 'label_patch' in task:
+        patch = None if task['is_negative'] else task['label_patch']
+        write_label(label_path, patch, validity, task['margin_per_side'], out_box_size, apix)
 
     return task['group'], task['hash'], task['source']
 
@@ -470,35 +385,45 @@ def open_training_set(path, cache=False):
 
 
 def _open_single_training_set(path, cache=False):
-    """Open one .scnt file, auto-detecting the new (tar) or legacy (TIFF) format."""
-    if tarfile.is_tarfile(path):
+    """Open one training set: a .scnt in the new (tar) or legacy (TIFF) format, or the unpacked
+    directory of a new-format one."""
+    if os.path.isdir(path) or tarfile.is_tarfile(path):
         return ScntTrainingSet(path, cache=cache)
     return LegacyTiffTrainingSet(path)
 
 
 class ScntTrainingSet:
-    """New-format (tar) training set. Boxes are read lazily per sample; an
-    archive is extracted once to a managed temp directory for the lifetime of
-    the object."""
+    """New-format training set. Boxes are read lazily per sample. An archive is extracted once to
+    a managed temp directory for the lifetime of the object; an already unpacked directory is
+    read in place and never modified."""
 
     def __init__(self, path, cache=False):
         self.path = path
         self._cache = cache          # RAM cache of raw decoded boxes; mixing/crop/aug stay per access
         self._input_cache = {}
         self._label_cache = {}
-        self._tmp = tempfile.mkdtemp(prefix='scnt_')
-        with tarfile.open(path, 'r') as tar:
-            tar.extractall(self._tmp)
+        self._soften_sigma = 0.0     # > 0: labels are softened as they are read, see soften_labels
+        self._unpacked = not os.path.isdir(path)   # True: _root is our own temp copy, removed on close
+        if self._unpacked:
+            self._root = tempfile.mkdtemp(prefix='scnt_')
+            with tarfile.open(path, 'r') as tar:
+                tar.extractall(self._root)
+        else:
+            self._root = path
+            if not os.path.isdir(os.path.join(path, LABEL_DIR)):
+                raise ValueError(f"{path} is not a training set: it has no {LABEL_DIR}/ directory.")
+            if not os.path.exists(os.path.join(path, 'metadata.json')):
+                print(f"Warning: {path} has no metadata.json; treating its boxes as not yet normalized.")
 
         meta = {}
-        meta_path = os.path.join(self._tmp, 'metadata.json')
+        meta_path = os.path.join(self._root, 'metadata.json')
         if os.path.exists(meta_path):
             with open(meta_path) as f:
                 meta = json.load(f)
 
         self.input_flavours = sorted(
-            d for d in os.listdir(self._tmp)
-            if d.startswith(INPUT_PREFIX) and os.path.isdir(os.path.join(self._tmp, d))
+            d for d in os.listdir(self._root)
+            if d.startswith(INPUT_PREFIX) and os.path.isdir(os.path.join(self._root, d))
         )
         if not self.input_flavours:
             raise ValueError(f"No input flavour directories (x_*) found in {path}")
@@ -516,13 +441,13 @@ class ScntTrainingSet:
                 print(f"Warning: no annotated_flavour recorded in {path}; "
                       f"using '{self.annotated_flavour}'.")
 
-        label_dir = os.path.join(self._tmp, LABEL_DIR)
+        label_dir = os.path.join(self._root, LABEL_DIR)
         self.hashes = sorted(os.path.splitext(f)[0] for f in os.listdir(label_dir) if f.endswith('.mrc'))
         self.n_samples = len(self.hashes)
         if self.n_samples == 0:
             raise ValueError(f"Training set {path} contains no samples.")
 
-        sources_path = os.path.join(self._tmp, 'sources.json')
+        sources_path = os.path.join(self._root, 'sources.json')
         if os.path.exists(sources_path):
             with open(sources_path) as f:
                 self.sources = json.load(f)
@@ -534,7 +459,7 @@ class ScntTrainingSet:
         self._flavours_for = {h: [] for h in self.hashes}
         for flavour in self.input_flavours:
             present = {os.path.splitext(n)[0]
-                       for n in os.listdir(os.path.join(self._tmp, flavour))
+                       for n in os.listdir(os.path.join(self._root, flavour))
                        if n.endswith('.mrc')}
             for h in self.hashes:
                 if h in present:
@@ -562,7 +487,7 @@ class ScntTrainingSet:
                 self.apix = -1.0
 
     def _input_path(self, h, flavour):
-        return os.path.join(self._tmp, flavour, h + '.mrc')
+        return os.path.join(self._root, flavour, h + '.mrc')
 
     def _read_input(self, h, flavour):
         if self._cache:
@@ -574,27 +499,21 @@ class ScntTrainingSet:
         return np.array(mrcfile.read(self._input_path(h, flavour)), dtype=np.float32)
 
     def _read_label(self, h):
-        if self._cache:
-            y = self._label_cache.get(h)
-            if y is None:
-                y = np.array(mrcfile.read(os.path.join(self._tmp, LABEL_DIR, h + '.mrc')), dtype=np.float32)
+        y = self._label_cache.get(h) if self._cache else None
+        if y is None:
+            y = np.array(mrcfile.read(os.path.join(self._root, LABEL_DIR, h + '.mrc')), dtype=np.float32)
+            if self._soften_sigma > 0:
+                y = _soft_tube_label(y, self._soften_sigma)
+            if self._cache:
                 self._label_cache[h] = y
-            return y
-        return np.array(mrcfile.read(os.path.join(self._tmp, LABEL_DIR, h + '.mrc')), dtype=np.float32)
+        return y
 
     def soften_labels(self, diameter):
-        """Rewrite every stored label (in the extracted temp dir) as a soft Gaussian 'tube' of the
-        given diameter (px, = FWHM) centred on the annotation's skeleton - see _soft_tube_label. Turns
-        binary filament masks into smooth centerline ridges. Called once after load by `ais train
-        --filament D`, so the raw .scnt stays binary and D can be swept per run without re-extracting."""
-        sigma = float(diameter) / 2.3548
-        if sigma <= 0:
-            return
-        for h in self.hashes:
-            p = os.path.join(self._tmp, LABEL_DIR, h + '.mrc')
-            soft = _soft_tube_label(np.array(mrcfile.read(p), dtype=np.float32), sigma)
-            with mrcfile.new(p, overwrite=True) as m:
-                m.set_data(np.ascontiguousarray(soft, dtype=np.float32))
+        """From now on serve every label as a soft Gaussian 'tube' of the given diameter (px, = FWHM)
+        centred on the annotation's skeleton - see _soft_tube_label. Turns binary filament masks into
+        smooth centerline ridges. Called once after load by `ais train --filament D`; the stored
+        labels stay binary, so D can be swept per run without re-extracting."""
+        self._soften_sigma = max(0.0, float(diameter) / 2.3548)
         self._label_cache.clear()
 
     def positive_indices(self, centre_only=False):
@@ -647,9 +566,9 @@ class ScntTrainingSet:
     def close(self):
         self._input_cache.clear()
         self._label_cache.clear()
-        if self._tmp and os.path.isdir(self._tmp):
-            shutil.rmtree(self._tmp, ignore_errors=True)
-            self._tmp = None
+        if self._unpacked and self._root and os.path.isdir(self._root):
+            shutil.rmtree(self._root, ignore_errors=True)
+            self._root = None
 
     def __del__(self):
         try:

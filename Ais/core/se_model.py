@@ -38,6 +38,8 @@ class SEModelDataLoader:
     P_AUG_SCALE = 0.33
     P_AUG_BLUR = 0.1
     P_AUG_GAMMA = 0.1
+    P_AUG_MIXUP = 0.2            # blend a random negative training box into the image (label unchanged)
+    AUG_MIXUP_MAX_WEIGHT = 0.2   # the negative's weight is drawn from 0 - this
     # threads, not processes: workers share the training set's box cache, and numpy/scipy
     # release the GIL. 1 = the exact old single-generator pipeline.
     WORKERS = min(8, os.cpu_count() or 8)
@@ -59,6 +61,7 @@ class SEModelDataLoader:
 
         self.n_samples = 0
         self.idx_training_positive = []
+        self.idx_training_negative = []
         self.idx_training_all = []
         self.idx_validation_all = []
 
@@ -99,6 +102,9 @@ class SEModelDataLoader:
         training_set = set(int(i) for i in self.idx_training_all)
         self.idx_training_positive = [i for i in idx_positive if i in training_set]
         self.idx_training_positive_slab = [i for i in idx_positive_slab if i in training_set]
+        # negatives for the mixup augmentation: no foreground anywhere in the stored box
+        positive_anywhere = set(int(i) for i in idx_positive_slab)
+        self.idx_training_negative = [int(i) for i in self.idx_training_all if int(i) not in positive_anywhere]
 
     def get_sample(self, index, training=True):
         x, y = self.dataset.get_sample(index, training=training)   # x (H,W,stored), y (H,W,1) or (H,W,stored) slab
@@ -211,6 +217,21 @@ class SEModelDataLoader:
             x, y = SEModelDataLoader._augment_gamma(x, y)
         return x, y
 
+    def _augment_mixup(self, x, y):
+        """Blend a random negative training box into the image, as easymode does: the label is
+        left as it is, so the model sees the feature over foreign background texture. The
+        negative goes through the same loading (flavour mixing, crop, normalization) as any
+        sample. Skipped when the training set has no negatives."""
+        if not self.idx_training_negative:
+            return x, y
+        index = self.idx_training_negative[np.random.randint(len(self.idx_training_negative))]
+        xn, yn = self.get_sample(index, training=True)
+        xn, _ = self.preprocess(xn, yn)
+        if xn.shape != x.shape:
+            return x, y
+        w = np.float32(np.random.uniform(0.0, SEModelDataLoader.AUG_MIXUP_MAX_WEIGHT))
+        return x * (1 - w) + xn * w, y
+
     def augment(self, x, y):
         _ = np.random.randint(16 if self.box_depth > 1 else 8)  # is self.box_depth > 1, we're training a 2.5 or 3D Net, with shape (x, y, z).
         x = np.rot90(x, k=SEModelDataLoader.AUG_ROT90_XY[_], axes=(0, 1))
@@ -224,6 +245,8 @@ class SEModelDataLoader:
                 y = np.flip(y, axis=2)
 
         if self.extra_augmentations:
+            if np.random.uniform() < SEModelDataLoader.P_AUG_MIXUP:
+                x, y = self._augment_mixup(x, y)   # before the intensity augmentations, so they act on the blend
             x, y = SEModelDataLoader._extra_augmentations(x, y)
         return x, y
 
@@ -358,7 +381,7 @@ class SEModel:
         self.normalization = None  # None = legacy per-box/per-slice; else global
         self.z_jitter = 0          # slab models: trained Z-position jitter (= reliable output half-range*2)
         self.tta = 1               # per-model test-time augmentation multiplicity (1-8)
-        self.filament_diameter = None   # if set (px), `ais train --filament D` rewrites labels as soft D-diameter tubes (se_scnt.soften_labels)
+        self.filament_diameter = None   # if set (px), `ais train --filament D` serves labels as soft D-diameter tubes (se_scnt.soften_labels)
         self.training_history = []      # one dict per training session (settings + per-epoch metrics); stored in the .scnm metadata and appended to on every (re)train
         self.train_command = None       # command line of the current training session, set by `ais train`; None = trained in the GUI
         self.data = None
@@ -394,6 +417,7 @@ class SEModel:
 
             # Save metadata
             metadata = {
+                'ais_version': cfg.version,   # the version that wrote this file; each training_history entry records the version it was trained with
                 'title': self.title,
                 'colour': self.colour,
                 'apix': self.apix,

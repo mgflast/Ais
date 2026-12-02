@@ -778,12 +778,23 @@ class SegmentationEditor:
                                       "Dev flavour save refused: open that .scns directly to edit it.")
                         return
                     filename = _cryo
+                # The frame may be showing the isonet twin; the .scns must still name the cryocare
+                # tomogram (ais extract takes x_main from the stored path), so store that path and
+                # put the displayed one back after the dump.
+                _shown = cfg.se_active_frame.path
+                if cfg.settings.get("SHOW_DEVELOPER_TOOLS", False) and "/volumes_isonet/" in _shown.replace("\\", "/"):
+                    _cryo_mrc = os.path.normpath(_shown.replace("\\", "/").replace("/volumes_isonet/", "/volumes_cryocare/"))
+                    if os.path.isfile(_cryo_mrc):
+                        cfg.se_active_frame.path = _cryo_mrc
                 # =====================================================================
                 if hasattr(cfg.se_active_frame, "scns_path"):
                     cfg.se_active_frame.scns_path = filename
-                with open(filename, 'wb') as pickle_file:
-                    pickle.dump(cfg.se_active_frame, pickle_file)
-                    print(f"Saved {filename}")
+                try:
+                    with open(filename, 'wb') as pickle_file:
+                        pickle.dump(cfg.se_active_frame, pickle_file)
+                        print(f"Saved {filename}")
+                finally:
+                    cfg.se_active_frame.path = _shown   # DEV-FLAVOUR-SWITCHER
                 cfg.se_active_frame.unsaved = False
                 cfg.push_recent_dataset(filename)   # a saved .scns joins the recent datasets (and evicts its .mrc twin)
 

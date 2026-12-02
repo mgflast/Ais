@@ -1034,14 +1034,16 @@ def _find_flavours(tomo_path):
     # the easymode root is two levels up from the annotated tomogram.
     base = os.path.dirname(os.path.dirname(tomo_path))   # .../easymode
 
-    # isonet: flat alongside the cryocare volumes
-    iso = os.path.join(base, 'volumes_isonet', stem + '.mrc')
-    if os.path.exists(iso):
-        flavours['x_iso'] = iso
+    # isonet and deepdewedge: flat alongside the cryocare volumes (each covers only part of the set)
+    for flavour, folder in (('x_iso', 'volumes_isonet'), ('x_ddw', 'volumes_ddw')):
+        path = os.path.join(base, folder, stem + '.mrc')
+        if os.path.exists(path):
+            flavours[flavour] = path
 
-    # raw: datasets/{dataset}/warp_tiltseries/reconstruction/{stem}.mrc; the dataset name
-    # isn't in the flat cryocare path - resolve it via the dataset_contents.json index
-    # (written by datasets/scan_dataset_contents.py).
+    # raw: datasets/{dataset}/warp_tiltseries/reconstruction/{stem}.mrc, with the even and odd
+    # half-set reconstructions in its even/ and odd/ subfolders (only some datasets have those).
+    # The dataset name isn't in the flat cryocare path - resolve it via the dataset_contents.json
+    # index (written by datasets/scan_dataset_contents.py).
     index_path = os.path.join(base, 'datasets', 'dataset_contents.json')
     if os.path.exists(index_path):
         with open(index_path, 'r') as jf:
@@ -1050,9 +1052,11 @@ def _find_flavours(tomo_path):
             if dataset.startswith('_'):
                 continue
             if stem + '.mrc' in tomos:
-                raw = os.path.join(base, 'datasets', dataset, 'warp_tiltseries', 'reconstruction', stem + '.mrc')
-                if os.path.exists(raw):
-                    flavours['x_raw'] = raw
+                recon = os.path.join(base, 'datasets', dataset, 'warp_tiltseries', 'reconstruction')
+                for flavour, sub in (('x_raw', ''), ('x_even', 'even'), ('x_odd', 'odd')):
+                    path = os.path.join(recon, sub, stem + '.mrc')
+                    if os.path.exists(path):
+                        flavours[flavour] = path
                 break
 
     return flavours
@@ -1193,7 +1197,32 @@ def _resolve_tomogram(stored_path, annotation, data_dirs):
 
 
 def extract_training_data(features, data_directory, output_directory, box_size, box_depth, exclude=None, merge=False, coordinates=False, apix=10.0, easymode=False):
-    import pickle, tempfile, shutil
+    import tempfile, shutil, signal, threading
+    staging_root = None
+    if not coordinates:
+        # staged next to the output: the system temp dir can be small or RAM-backed
+        os.makedirs(output_directory, exist_ok=True)
+        try:
+            staging_root = tempfile.mkdtemp(prefix='scnt_extract_tmp_', dir=output_directory)
+        except OSError:
+            staging_root = tempfile.mkdtemp(prefix='scnt_extract_')
+
+    def _terminated(signum, frame):   # e.g. a cluster job being cancelled: exit through the finally below
+        raise SystemExit(128 + signum)
+    in_main = threading.current_thread() is threading.main_thread()   # signal handlers can only be set there
+    previous = signal.signal(signal.SIGTERM, _terminated) if in_main else None
+    try:
+        _extract_training_data(features, data_directory, output_directory, box_size, box_depth, exclude,
+                               merge, coordinates, apix, easymode, staging_root)
+    finally:
+        if in_main:
+            signal.signal(signal.SIGTERM, previous)
+        if staging_root is not None:
+            shutil.rmtree(staging_root, ignore_errors=True)
+
+
+def _extract_training_data(features, data_directory, output_directory, box_size, box_depth, exclude, merge, coordinates, apix, easymode, staging_root):
+    import pickle, shutil
     import starfile, pandas as pd
     import Ais.core.se_scnt as se_scnt
     from tqdm import tqdm
@@ -1261,6 +1290,12 @@ def extract_training_data(features, data_directory, output_directory, box_size, 
             return w_notes, w_adds, w_tasks, w_coords
 
         tomo = _resolve_tomogram(se_frame.path, annotation, data_dirs)
+        # some easymode .scns files store the isonet twin of the tomogram they were annotated on
+        # (saved while the editor's dev flavour switcher was showing it); x_main is the cryocare one
+        if easymode and tomo is not None and '/volumes_isonet/' in tomo.replace('\\', '/'):
+            _cryo = tomo.replace('\\', '/').replace('/volumes_isonet/', '/volumes_cryocare/')
+            if os.path.isfile(_cryo):
+                tomo = os.path.normpath(_cryo)
         if tomo is None:
             if not coordinates:
                 w_notes.append('\033[38;5;208m' + f'{os.path.basename(annotation)}: tomogram {se_frame.path} not found (also searched next to the .scns, in the -d directories, and relative to the current directory) - skipping' + '\033[0m')
@@ -1278,6 +1313,7 @@ def extract_training_data(features, data_directory, output_directory, box_size, 
             with mrcfile.open(tomo, header_only=True) as _mrc:
                 native_apix = float(_mrc.voxel_size.x)
                 n_slices = int(_mrc.header.nz)
+                ydim, xdim = int(_mrc.header.ny), int(_mrc.header.nx)
             if native_apix <= 0 or abs(native_apix - 1.0) < 1e-6:
                 w_notes.append('\033[38;5;208m' + f'{os.path.basename(tomo)}: header pixel size {native_apix} A/px looks unset; treating as --apix {apix:.2f} (no rescale)' + '\033[0m')
                 native_apix = apix
@@ -1323,17 +1359,20 @@ def extract_training_data(features, data_directory, output_directory, box_size, 
                     label_patch = se_scnt.extract_label_slab(f, z, y, x, native_bs, stored_depth, n_slices)
                 else:
                     label_patch = se_scnt.extract_label(f, z, y, x, native_bs)
+                box_hash = se_scnt.make_id(tomo_stem, f.title, z, y, x)
+                # the label goes to disk now: kept in the task, every box's label would sit in RAM
+                # until its turn (a native-scale slab label is tens of MB)
+                se_scnt.write_label(os.path.join(staging_root, group, se_scnt.LABEL_DIR, box_hash + '.mrc'),
+                                    label_patch, se_scnt.box_validity(y, x, native_bs, ydim, xdim),
+                                    margin_per_side, box_size, apix)
                 w_tasks.append({
                     'group': group,
-                    'hash': se_scnt.make_id(tomo_stem, f.title, z, y, x),
+                    'hash': box_hash,
                     'flavour_paths': dict(flavour_paths),
                     'annotated_flavour': se_scnt.DEFAULT_ANNOTATED_FLAVOUR,
                     'z': int(z), 'y': int(y), 'x': int(x),
                     'box_size': int(native_bs), 'out_box_size': int(box_size),
                     'box_depth': int(stored_depth),
-                    'label_patch': label_patch,
-                    'is_negative': False,
-                    'margin_per_side': margin_per_side,
                     'source': {
                         'aisTomogramName': tomo_stem,
                         'aisTomogramPath': os.path.abspath(tomo),
@@ -1408,7 +1447,6 @@ def extract_training_data(features, data_directory, output_directory, box_size, 
     # as it finishes. A single SHARED pool is reused across features (not one pool per feature)
     # so the per-feature bar + incremental save don't pay the worker-spawn cost K times. ----
     n_proc = max(1, min(16, os.cpu_count() or 1, len(tasks)))
-    staging_root = tempfile.mkdtemp(prefix='scnt_extract_')
     ctx = {'staging_root': staging_root, 'apix': apix_final}
 
     # per-box flavour sets, for the "(x_main N, additional flavours ...)" report
@@ -1432,43 +1470,44 @@ def extract_training_data(features, data_directory, output_directory, box_size, 
     else:
         groups = [(f, f, f, [f], [t for t in tasks if t['group'] == f]) for f in features]
 
+    # each box is written once per flavour (x_main, x_iso, ...) - report the true image count
+    n_images = sum(len(t['flavour_paths']) for t in tasks)
+    _imgs = f" ({n_images} incl. flavours)" if n_images != len(tasks) else ""
+    print('\033[96m' + f'extracting {len(tasks)} boxes{_imgs} using {n_proc} process(es)...' + '\033[0m')
+    pool = None if n_proc == 1 else multiprocessing.Pool(
+        processes=n_proc, initializer=se_scnt.init_extract_worker, initargs=(ctx,))
+    if pool is None:
+        se_scnt.init_extract_worker(ctx)
     try:
-        # each box is written once per flavour (x_main, x_iso, ...) - report the true image count
-        n_images = sum(len(t['flavour_paths']) for t in tasks)
-        _imgs = f" ({n_images} incl. flavours)" if n_images != len(tasks) else ""
-        print('\033[96m' + f'extracting {len(tasks)} boxes{_imgs} using {n_proc} process(es)...' + '\033[0m')
-        pool = None if n_proc == 1 else multiprocessing.Pool(
-            processes=n_proc, initializer=se_scnt.init_extract_worker, initargs=(ctx,))
-        if pool is None:
-            se_scnt.init_extract_worker(ctx)
-        try:
-            for label, group_key, name_stem, feats_list, gtasks in groups:
-                out_path = f"{box_size}x{box_size}x{box_depth}{_apix_tag}_{name_stem}.scnt"
-                if not gtasks:
-                    print('\033[96m' + f'{label}: 0 training boxes. Skipping export.' + '\033[0m')
-                    continue
-                if pool is None:
-                    stream = (se_scnt.extract_box_task(t) for t in gtasks)
-                else:
-                    stream = pool.imap_unordered(se_scnt.extract_box_task, gtasks, chunksize=8)
-                sources = {}
-                for r in tqdm(stream, total=len(gtasks), desc=f'extracting {label}', unit='box'):
-                    if r is not None:
-                        _grp, h, source = r
-                        sources[h] = source
-                if not sources:
-                    print('\033[96m' + f'{label}: 0 training boxes extracted. Skipping export.' + '\033[0m')
-                    continue
-                print('\033[96m' + f'{label}: {len(sources)} training boxes{_flavour_detail(sources)} - saving as {out_path}' + '\033[0m')
-                se_scnt.pack_staging_dir(os.path.join(staging_root, group_key),
-                                         os.path.join(output_directory, out_path),
-                                         apix=apix_final, features=feats_list, sources=sources,
-                                         z_jitter=Z_JITTER)
-                shutil.rmtree(os.path.join(staging_root, group_key), ignore_errors=True)
-        finally:
-            if pool is not None:
-                pool.close()
-                pool.join()
+        for label, group_key, name_stem, feats_list, gtasks in groups:
+            out_path = f"{box_size}x{box_size}x{box_depth}{_apix_tag}_{name_stem}.scnt"
+            if not gtasks:
+                print('\033[96m' + f'{label}: 0 training boxes. Skipping export.' + '\033[0m')
+                continue
+            if pool is None:
+                stream = (se_scnt.extract_box_task(t) for t in gtasks)
+            else:
+                stream = pool.imap_unordered(se_scnt.extract_box_task, gtasks, chunksize=8)
+            sources = {}
+            for r in tqdm(stream, total=len(gtasks), desc=f'extracting {label}', unit='box'):
+                if r is not None:
+                    _grp, h, source = r
+                    sources[h] = source
+            if not sources:
+                print('\033[96m' + f'{label}: 0 training boxes extracted. Skipping export.' + '\033[0m')
+                continue
+            print('\033[96m' + f'{label}: {len(sources)} training boxes{_flavour_detail(sources)} - saving as {out_path}' + '\033[0m')
+            se_scnt.pack_staging_dir(os.path.join(staging_root, group_key),
+                                     os.path.join(output_directory, out_path),
+                                     apix=apix_final, features=feats_list, sources=sources,
+                                     z_jitter=Z_JITTER)
+            shutil.rmtree(os.path.join(staging_root, group_key), ignore_errors=True)
+    except BaseException:
+        if pool is not None:
+            pool.terminate()   # drop the queued boxes; close() alone would wait for all of them
+        raise
     finally:
-        shutil.rmtree(staging_root, ignore_errors=True)
+        if pool is not None:
+            pool.close()
+            pool.join()
 
