@@ -250,27 +250,33 @@ def _bin_volume_xy(vol, b=1):
         return vol
 
 
-_PLACEHOLDER_BYTES = 8192   # the 10x10x10 claim file is ~5 kB; a real segmentation is megabytes
-_claimed_outputs = set()    # claim files THIS process wrote and has not yet overwritten with real data
+_claimed_outputs = set()    # temporary outputs owned by this process
 
 
 def _claim_output(path):
+    try:
+        with open(path, 'xb'):
+            pass
+    except FileExistsError:
+        return False
     _claimed_outputs.add(path)
+    return True
 
 
-def _release_output(path):
+def _release_output(path, remove=True):
+    try:
+        if remove:
+            os.remove(path)
+    except FileNotFoundError:
+        pass
     _claimed_outputs.discard(path)
 
 
 def _drop_claimed_outputs():
-    """Remove the claim files this process is still holding, on cancellation. Only its own: sibling
-    jobs on other nodes segment into the same directory, and their claim files mark tomograms they
-    are still working on. The size check keeps a just-finished real segmentation safe."""
+    """Remove only this process's unfinished outputs on cancellation."""
     for path in list(_claimed_outputs):
-        _claimed_outputs.discard(path)
         try:
-            if os.path.getsize(path) <= _PLACEHOLDER_BYTES:
-                os.remove(path)
+            _release_output(path)
         except OSError:
             pass
 
@@ -350,6 +356,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
 
     def _postprocess(j, p, out_path, seg, prepared):
         from scipy.ndimage import gaussian_filter, zoom
+        published = False
         try:
             if prepared['needs_resize']:
                 sy = prepared['original_shape'][1] / seg.shape[1]
@@ -358,17 +365,20 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
             if postprocessing_sigma != (0, 0, 0):
                 seg = gaussian_filter(seg, np.array(postprocessing_sigma) / prepared['volume_apix'])
             seg = (seg * 255).astype(np.uint8)
-            with mrcfile.new(out_path, overwrite=True) as mrc:
+            with mrcfile.new(out_path + '.partial', overwrite=True) as mrc:
                 mrc.set_data(seg)
                 mrc.voxel_size = prepared['in_voxel_size']
+            os.replace(out_path + '.partial', out_path)
+            published = True
         except Exception as e:
             print(f"Error postprocessing {p}:\n{e}")
-            return
+            return False
         finally:
-            _release_output(out_path)
+            _release_output(out_path + '.partial', remove=not published)
         completed[0] += 1
         processed[0] += 1
         _print(j, p)
+        return True
 
     # shared pool handles both preproc and postproc — threads flow naturally toward whichever has work
     executor = ThreadPoolExecutor(max_workers=n_workers)
@@ -392,6 +402,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
     f = [0, 0, 0, 0, 1, 1, 1, 1]
     print(f"GPU {gpu_id} - starting inference with {model_dimensionality}D model '{se_model.title}' at {model_apix} A/px (n_workers = {n_workers}, tta = {test_time_augmentation}).")
     postproc_futures = []
+    failures = 0
     while True:
         item = preproc_q.get()
         if item is None:
@@ -405,6 +416,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
             prepared = payload.result()  # wait for preproc to finish if not done yet
         except Exception as e:
             print(f"Error preprocessing {p}:\n{e}")
+            failures += 1
             continue
         # re-check right before starting: a sibling job on another node may have claimed this
         # tomogram while it was queued or preprocessing here
@@ -412,11 +424,17 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
             completed[0] += 1
             _print(j, p, skipped=True)
             continue
+        if not _claim_output(out_path + '.partial'):
+            completed[0] += 1
+            _print(j, p, skipped=True)
+            continue
+        # A sibling may have published its result between our check and claim.
+        if os.path.exists(out_path) and not overwrite:
+            _release_output(out_path + '.partial')
+            completed[0] += 1
+            _print(j, p, skipped=True)
+            continue
         try:
-            with mrcfile.new(out_path, overwrite=True) as mrc:
-                mrc.set_data(np.zeros((10, 10, 10), dtype=np.float32))
-                mrc.voxel_size = 1.0
-            _claim_output(out_path)
             volume = prepared['volume']
             padding = prepared['padding']
             pt, pb, pl, pr = padding
@@ -447,12 +465,17 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
             seg = np.clip(seg / test_time_augmentation, 0.0, 1.0)
             postproc_futures.append(executor.submit(_postprocess, j, p, out_path, seg, prepared))
         except Exception as e:
-            _release_output(out_path)   # placeholder is left in place, as before
+            _release_output(out_path + '.partial')
+            failures += 1
             print(f"Error segmenting {p}:\n{e}")
 
     for fut in postproc_futures:
-        fut.result()
-    executor.shutdown(wait=False)
+        if not fut.result():
+            failures += 1
+    executor.shutdown(wait=True)
+    if failures:
+        print(f"GPU {gpu_id}: {failures} tomogram(s) failed.")
+        sys.exit(1)
 
 
 def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus, test_time_augmentation=1, parallel=1, overwrite=0, processing_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=None, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False):
@@ -546,6 +569,8 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
 
         for p in processes:
             p.join()
+        if any(p.exitcode != 0 for p in processes):
+            sys.exit(1)
     else:
         # Single process using all GPUs (gpu_id is a comma-separated list)
         gpu_id_str = ",".join(str(n) for n in gpus)
