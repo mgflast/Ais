@@ -12,12 +12,15 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
 directory = os.path.join(os.path.dirname(__file__))
-directory = directory[:directory.rfind("\\")]
+directory = os.path.dirname(directory.rstrip("\\/"))
 sys.path.insert(0, os.path.abspath("../.."))
 sys.path.append(directory)
 cfg.root = os.path.join(os.path.dirname(__file__))
 
 def run_ais():
+    if IS_MACOS:   # name app before cocoa builds the dock tile and menu bar, otherwise they say python
+        from Foundation import NSBundle
+        NSBundle.mainBundle().infoDictionary()['CFBundleName'] = 'Ais'
     from Ais.core.window import Window
     from Ais.core.segmentation_editor import SegmentationEditor
     import Ais.core.settings as settings
@@ -54,7 +57,12 @@ def run_ais():
     segmentation_editor = SegmentationEditor(main_window, main_window_imgui_context, main_window_imgui_glfw_implementation)
     segmentation_editor.force_not_embedded()
     cfg.segmentation_editor = segmentation_editor
-    main_window.set_icon(segmentation_editor.ICON)
+    if IS_MACOS:   # glfw cannot set a window icon on macOS, so set dock icon through cocoa
+        from AppKit import NSApplication, NSImage
+        dock_icon = NSImage.alloc().initWithContentsOfFile_(os.path.join(cfg.root, "icons", "ais_boot_sprite.png"))
+        NSApplication.sharedApplication().setApplicationIconImage_(dock_icon)
+    else:
+        main_window.set_icon(segmentation_editor.ICON)
 
 
     while not glfw.window_should_close(main_window.glfw_window):
