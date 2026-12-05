@@ -19,3 +19,6 @@ imgui.ini
 
 # local Claude Code agent data
 .claude/
+
+# MacOS files
+.DS_Store
