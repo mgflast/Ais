@@ -10,6 +10,7 @@ import os
 import sys
 from contextlib import nullcontext
 import Ais.core.config as cfg
+from Ais.core.platform import xla_supported
 import importlib
 import threading
 import json
@@ -573,6 +574,7 @@ class SEModel:
 
     def _train(self, rate=None, external_callbacks=None, extra_augmentations=False, strategy=None, xla=False, cache=False, process=None):
         try:
+            xla = xla_supported(xla)
             start_time = time.time()
             validation_split = 0.0 if "VALIDATION_SPLIT" not in self.bcprms else self.bcprms["VALIDATION_SPLIT"]
 
