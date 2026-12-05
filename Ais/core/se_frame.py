@@ -304,6 +304,8 @@ class Filter:
         self.fill_kernel()
 
     def upload_buffer(self):
+        if not compute_supported():
+            return   # the fragment-shader filter path takes the kernels as uniforms instead
         if self.ssbo1 != -1:
             glDeleteBuffers(2, [self.ssbo1, self.ssbo2])
         self.ssbo1 = glGenBuffers(1)
@@ -317,6 +319,9 @@ class Filter:
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0)
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT)
 
+
+    def kernel(self, horizontal=True):
+        return self.k1 if horizontal else self.k2
 
     def bind(self, horizontal=True):
         if horizontal:

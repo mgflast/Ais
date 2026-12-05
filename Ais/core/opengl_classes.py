@@ -1,3 +1,4 @@
+import re
 from OpenGL.GL import *
 from OpenGL.GLUT import *
 from itertools import count
@@ -102,11 +103,35 @@ class Texture:
         self.wants_mipmap = False
 
 
+# _SAMPLER_BINDING: matches 'layout(binding = N) uniform <sampler type> name;' (GLSL 4.2 syntax which is absent from macOS's GL 4.1)
+_SAMPLER_BINDING = re.compile(r'layout\s*\(\s*binding\s*=\s*(\d+)\s*\)\s*(uniform\s+u?sampler\w+\s+(\w+)\s*;)')
+
+
+# gl_version: (major, minor) of the current context
+def gl_version():
+    return glGetIntegerv(GL_MAJOR_VERSION), glGetIntegerv(GL_MINOR_VERSION)
+
+
+# compute_supported: whether the current context has compute shaders and SSBOs (i.e. GL 4.3)
+def compute_supported():
+    return gl_version() >= (4, 3)
+
+
 class Shader:
     def __init__(self, sourcecode=None):
+        # False if the shader needs a stage this context cannot provide (compute shaders below GL 4.3)
+        self.available = True
+        self.sampler_bindings = []
         if sourcecode:
             self.shaderProgram = glCreateProgram()
             self.compile(sourcecode)
+
+    # _downgrade: rewrite GLSL 4.2 source for contexts below GL 4.2 (binding qualifiers become uniforms set after linking)
+    def _downgrade(self, src):
+        src = re.sub(r"#version\s+4[23]0(\s+core)?", "#version 410 core", src)
+        for m in _SAMPLER_BINDING.finditer(src):
+            self.sampler_bindings.append((m.group(3), int(m.group(1))))
+        return _SAMPLER_BINDING.sub(r"\2", src)
 
     def compile(self, sourcecode):
         shaderStages = dict()
@@ -129,6 +154,13 @@ class Shader:
                     shaderStages[currentStage] = ""
                 else:
                     shaderStages[currentStage] += line
+        legacy = gl_version() < (4, 2)
+        if GL_COMPUTE_SHADER in shaderStages and gl_version() < (4, 3):
+            self.available = False
+            return
+        if legacy:
+            for key in shaderStages:
+                shaderStages[key] = self._downgrade(shaderStages[key])
         # Compile stages
         for key in shaderStages:
             shaderObjects.append(glCreateShader(key))
@@ -153,6 +185,11 @@ class Shader:
         for shader in shaderObjects:
             glDetachShader(self.shaderProgram, shader)
             glDeleteShader(shader)
+        if self.sampler_bindings:
+            glUseProgram(self.shaderProgram)
+            for name, unit in self.sampler_bindings:
+                self.uniform1i(name, unit)
+            glUseProgram(0)
 
     def bind(self):
         glUseProgram(self.shaderProgram)
@@ -167,6 +204,11 @@ class Shader:
     def uniform1i(self, uniformName, uniformIntValue):
         uniformLocation = glGetUniformLocation(self.shaderProgram, uniformName)
         glUniform1i(uniformLocation, uniformIntValue)
+
+    def uniform1fv(self, uniformName, values):
+        uniformLocation = glGetUniformLocation(self.shaderProgram, uniformName)
+        values = np.ascontiguousarray(values, dtype=np.float32).flatten()
+        glUniform1fv(uniformLocation, len(values), values)
 
     def uniform2f(self, uniformName, uniformFloat2Value):
         uniformLocation = glGetUniformLocation(self.shaderProgram, uniformName)

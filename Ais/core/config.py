@@ -58,7 +58,7 @@ controls_info_text = \
     "scroll:            change slice\n" \
     "    +shift:        zoom\n" \
     "    + ctrl:        change brush size\n" \
-    "middle mouse:      pan\n" \
+    "middle mouse:      pan (macOS: option + left)\n" \
     "    + ctrl:        change brush size (drag L/R)\n" \
     "spacebar:          reset view\n" \
     "key A:             toggle autocontrast\n" \
