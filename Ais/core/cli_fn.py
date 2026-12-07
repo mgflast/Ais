@@ -254,12 +254,29 @@ _PLACEHOLDER_BYTES = 8192   # the 10x10x10 claim file is ~5 kB; a real segmentat
 _claimed_outputs = set()    # claim files THIS process wrote and has not yet overwritten with real data
 
 
-def _claim_output(path):
+def _claim_output(path, overwrite=False):
+    """Write the placeholder that marks a tomogram as taken. Without overwrite the file is created
+    exclusively (O_EXCL), so of two jobs that reach the same tomogram at once only one gets it."""
+    if not overwrite:
+        try:
+            open(path, 'xb').close()
+        except FileExistsError:
+            return False
     _claimed_outputs.add(path)
+    with mrcfile.new(path, overwrite=True) as mrc:
+        mrc.set_data(np.zeros((10, 10, 10), dtype=np.float32))
+        mrc.voxel_size = 1.0
+    return True
 
 
-def _release_output(path):
+def _release_output(path, remove=False):
+    """remove=True on failure: delete the placeholder (or partial output) so a rerun retries it."""
     _claimed_outputs.discard(path)
+    if remove:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _drop_claimed_outputs():
@@ -350,6 +367,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
 
     def _postprocess(j, p, out_path, seg, prepared):
         from scipy.ndimage import gaussian_filter, zoom
+        ok = False
         try:
             if prepared['needs_resize']:
                 sy = prepared['original_shape'][1] / seg.shape[1]
@@ -361,14 +379,16 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
             with mrcfile.new(out_path, overwrite=True) as mrc:
                 mrc.set_data(seg)
                 mrc.voxel_size = prepared['in_voxel_size']
+            ok = True
         except Exception as e:
             print(f"Error postprocessing {p}:\n{e}")
-            return
+            return False
         finally:
-            _release_output(out_path)
+            _release_output(out_path, remove=not ok)
         completed[0] += 1
         processed[0] += 1
         _print(j, p)
+        return True
 
     # shared pool handles both preproc and postproc — threads flow naturally toward whichever has work
     executor = ThreadPoolExecutor(max_workers=n_workers)
@@ -392,6 +412,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
     f = [0, 0, 0, 0, 1, 1, 1, 1]
     print(f"GPU {gpu_id} - starting inference with {model_dimensionality}D model '{se_model.title}' at {model_apix} A/px (n_workers = {n_workers}, tta = {test_time_augmentation}).")
     postproc_futures = []
+    failures = 0
     while True:
         item = preproc_q.get()
         if item is None:
@@ -405,18 +426,22 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
             prepared = payload.result()  # wait for preproc to finish if not done yet
         except Exception as e:
             print(f"Error preprocessing {p}:\n{e}")
+            failures += 1
             continue
-        # re-check right before starting: a sibling job on another node may have claimed this
+        # claim right before starting: a sibling job on another node may have taken this
         # tomogram while it was queued or preprocessing here
-        if os.path.exists(out_path) and not overwrite:
+        try:
+            claimed = _claim_output(out_path, overwrite)
+        except Exception as e:
+            _release_output(out_path, remove=out_path in _claimed_outputs)   # only if we created it
+            print(f"Error writing placeholder for {p}:\n{e}")
+            failures += 1
+            continue
+        if not claimed:
             completed[0] += 1
             _print(j, p, skipped=True)
             continue
         try:
-            with mrcfile.new(out_path, overwrite=True) as mrc:
-                mrc.set_data(np.zeros((10, 10, 10), dtype=np.float32))
-                mrc.voxel_size = 1.0
-            _claim_output(out_path)
             volume = prepared['volume']
             padding = prepared['padding']
             pt, pb, pl, pr = padding
@@ -447,12 +472,17 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
             seg = np.clip(seg / test_time_augmentation, 0.0, 1.0)
             postproc_futures.append(executor.submit(_postprocess, j, p, out_path, seg, prepared))
         except Exception as e:
-            _release_output(out_path)   # placeholder is left in place, as before
+            _release_output(out_path, remove=True)
+            failures += 1
             print(f"Error segmenting {p}:\n{e}")
 
     for fut in postproc_futures:
-        fut.result()
+        if not fut.result():
+            failures += 1
     executor.shutdown(wait=False)
+    if failures:
+        print(f"GPU {gpu_id}: {failures} tomogram(s) failed; their outputs were removed so a rerun will retry them.")
+        sys.exit(1)
 
 
 def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus, test_time_augmentation=1, parallel=1, overwrite=0, processing_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=None, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False):
@@ -546,6 +576,8 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
 
         for p in processes:
             p.join()
+        if any(p.exitcode != 0 for p in processes):
+            sys.exit(1)
     else:
         # Single process using all GPUs (gpu_id is a comma-separated list)
         gpu_id_str = ",".join(str(n) for n in gpus)
