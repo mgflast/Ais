@@ -339,7 +339,7 @@ class Filter:
             self.k2 = self.k1
         if self.type == 2:
             m = min([int(self.param), 7])
-            self.k1 = np.asarray([0] * (Filter.M - 1 - m) + [1] * m + [1] + [1] * m + [0] * (Filter.M - 1 - m)) / (2 * m + 1)
+            self.k1 = np.asarray([0] * (Filter.M - m) + [1] * m + [1] + [1] * m + [0] * (Filter.M - m)) / (2 * m + 1)
             self.k2 = self.k1
         if self.type == 3:
             self.k1 = np.asarray([0] * (Filter.M - 1) + [1, 2, 1] + [0] * (Filter.M - 1))
