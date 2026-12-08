@@ -315,7 +315,29 @@ def _install_claim_cleanup():
         pass
 
 
-def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_augmentation=1, overwrite=False, model_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=4, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False):
+SEGMENTATION_FORMATS = ('uint16', 'int8', 'float32')
+
+
+def _encode_segmentation(seg, output_format='uint16'):
+    """Convert a segmentation (float, values 0.0 - 1.0) into the array that is written to its .mrc.
+    These are the three encodings easymode writes too; readers (ais pick, easymode pick, Pom) tell
+    them apart by the file's data type.
+      'uint16'  values 0-255, two bytes per voxel (MRC mode 6). What ais segment has always written:
+                the array is uint8, which mrcfile stores as uint16 because MRC has no unsigned 8-bit mode.
+      'int8'    values 0-127, one byte per voxel (MRC mode 0). Mode 0 is signed, so 0-255 does not fit:
+                values above 127 would read as negative numbers in mrcfile, ChimeraX, and napari.
+      'float32' values 0.0-1.0, four bytes per voxel (MRC mode 2).
+    """
+    if output_format == 'uint16':
+        return (seg * 255).astype(np.uint8)
+    elif output_format == 'int8':
+        return (seg * 127).astype(np.int8)
+    elif output_format == 'float32':
+        return seg.astype(np.float32)
+    raise ValueError(f"Unknown segmentation format '{output_format}' - choose one of {', '.join(SEGMENTATION_FORMATS)}.")
+
+
+def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_augmentation=1, overwrite=False, model_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=4, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format='uint16'):
     from Ais.core.keras_compat import KERAS_3, with_free_input
 
     _install_claim_cleanup()
@@ -386,7 +408,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
                 seg = zoom(seg, (1.0, sy, sx), order=1, prefilter=False)
             if postprocessing_sigma != (0, 0, 0):
                 seg = gaussian_filter(seg, np.array(postprocessing_sigma) / prepared['volume_apix'])
-            seg = (seg * 255).astype(np.uint8)
+            seg = _encode_segmentation(seg, output_format)
             with mrcfile.new(out_path, overwrite=True) as mrc:
                 mrc.set_data(seg)
                 mrc.voxel_size = prepared['in_voxel_size']
@@ -496,7 +518,9 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
         sys.exit(1)
 
 
-def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus, test_time_augmentation=1, parallel=1, overwrite=0, processing_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=None, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False):
+def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus, test_time_augmentation=1, parallel=1, overwrite=0, processing_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=None, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format='uint16'):
+    if output_format not in SEGMENTATION_FORMATS:   # fail before any GPU process starts or claims an output
+        raise ValueError(f"Unknown segmentation format '{output_format}' - choose one of {', '.join(SEGMENTATION_FORMATS)}.")
     if n_workers is None:
         n_workers = min(16, max(1, (os.cpu_count() or 1) // len(gpus)))
     if not os.path.isabs(model_path):
@@ -579,7 +603,8 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
                     overlap,
                     data_apix,
                     z_stride,
-                    xla
+                    xla,
+                    output_format
                 ),
             )
             processes.append(p)
@@ -608,7 +633,8 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
             overlap,
             data_apix,
             z_stride,
-            xla
+            xla,
+            output_format
         )
 
 

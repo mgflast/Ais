@@ -84,6 +84,7 @@ def main():
     segment_parser.add_argument('--stride', required=False, type=int, default=None, help="Z stride (slices) between consecutive slabs for 3D models (default: half the model depth). Each slab contributes its central 'stride' slices, so a smaller stride means every output slice is predicted with more Z context on either side (stride 8 at depth 24: the middle 8 slices, 8 of context above and below) - proportionally slower: stride 1 costs (depth / 2) times the default. Capped at the model depth and at the Z range the model was trained on. Ignored by 2D and 2.5D models.")
     segment_parser.add_argument('--xla', required=False, action='store_true', help="XLA-compile the network for faster inference, as 'ais train --xla' does for training. The first batch or tile of each shape takes extra time while the network compiles; if compilation fails, segmentation continues without it.")
     segment_parser.add_argument('--center', required=False, type=float, default=100.0, help="Percentage of the volume depth (Z) to segment, centered on the middle. E.g. --center 50 segments only the central 50%%. Default 100 (full volume).")
+    segment_parser.add_argument('--format', required=False, type=str, default='uint16', choices=['uint16', 'int8', 'float32'], help="How the segmented volumes are stored. 'uint16' (default, what Ais has always written): values 0-255, two bytes per voxel. 'int8': values 0-127, one byte per voxel - half the size, and easymode's default. 'float32': values 0.0-1.0, four bytes per voxel. ais pick, easymode pick, and Pom read all three; ais pick's -threshold stays on the 0-255 scale.")
 
     pick_parser = subparsers.add_parser('pick', help='Pick particles using segmented volumes.')
     pick_parser.add_argument('-d', '--data_directory', required=True, type=str, help="Path to directory containing input segmentation .mrc's (e.g. /segmented/).")
@@ -187,7 +188,8 @@ def main():
                 tile_size=args.tile,
                 overlap=args.overlap,
                 z_stride=args.stride,
-                xla=args.xla
+                xla=args.xla,
+                output_format=args.format
             )
 
         elif args.command == 'pick':

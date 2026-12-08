@@ -110,7 +110,7 @@ ais train -t training_data/128x128x1_Membrane.scnt -name Membrane -ou models -gp
 Apply a trained model (`.scnm`) to segment `.mrc` volumes without the GUI.
 
 ```
-ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [-tta <n>] [-overwrite <0|1>] [-apix <apix>] [--batch <n>] [--workers <n>] [--center <percent>] [--xla]
+ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [-tta <n>] [-overwrite <0|1>] [-apix <apix>] [--batch <n>] [--workers <n>] [--center <percent>] [--xla] [--format <uint16|int8|float32>]
 ```
 
 ### Options
@@ -132,6 +132,7 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | `--overlap` | Overlap (px) discarded at each side of an XY tile for 3D models. Default 64; raise it if tile seams are visible. |
 | `--stride` | Z stride (slices) between consecutive slabs for 3D models. Default: half the model depth. Each slab contributes its central `stride` slices, so a smaller stride means every output slice is predicted with more Z context on either side (stride 8 at depth 24: the middle 8 slices, with 8 slices of context above and below), at proportionally higher cost: stride 1 is depth/2 times slower than the default. Capped at the model depth and at the Z range the model was trained on. Ignored by 2D and 2.5D models. |
 | `--xla` | Compile the network with XLA (Linux). Can speed up inference, but Ais is tested without it. |
+| `--format` | How the segmented volumes are stored. `uint16` (default, what Ais has always written): values 0–255, two bytes per voxel. `int8`: values 0–127, one byte per voxel, half the size. `float32`: values 0.0–1.0, four bytes per voxel. See [Output format](#output-format). |
 
 ### Running on multiple nodes
 
@@ -142,6 +143,20 @@ If a process crashes, its placeholder is sometimes left behind. The tomogram the
 ### Output filenames
 
 Ais, Pom, and easymode name a segmentation `<tomogram>__<model>.mrc` (double underscore) — for a tomogram `tomo_001.mrc` segmented with a model titled `ribosome`, the output is `tomo_001__ribosome.mrc`. The Render tab uses this convention to find the segmentations belonging to a tomogram automatically.
+
+### Output format
+
+A segmentation holds, for every voxel, the network's confidence that the voxel belongs to the feature. `--format` sets how that number is stored:
+
+| `--format` | Values | Bytes per voxel | MRC mode |
+| --- | --- | --- | --- |
+| `uint16` (default) | 0–255 | 2 | 6 |
+| `int8` | 0–127 | 1 | 0 |
+| `float32` | 0.0–1.0 | 4 | 2 |
+
+These are the same three encodings easymode writes, and `ais pick`, `easymode pick` and Pom read all three: `-threshold` stays on the 0–255 scale whatever the file holds. `int8` is not 0–255 because MRC's one-byte mode is signed, so values above 127 would read as negative numbers in other programs. Programs that use the values as they are (ChimeraX, napari, your own scripts) see the range in the table, so a level of 128 for a `uint16` volume is 64 for an `int8` one and 0.5 for a `float32` one.
+
+With `-overwrite 0`, segmentations already in the output directory are kept as they are, so a directory can end up holding volumes in different formats. That is fine for the readers above, which decide per file.
 
 ### Examples
 
