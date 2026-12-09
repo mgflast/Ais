@@ -110,7 +110,7 @@ ais train -t training_data/128x128x1_Membrane.scnt -name Membrane -ou models -gp
 Apply a trained model (`.scnm`) to segment `.mrc` volumes without the GUI.
 
 ```
-ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [-tta <n>] [-overwrite <0|1>] [-apix <apix>] [--batch <n>] [--workers <n>] [--center <percent>] [--xla] [--format <int8|uint16|float32|zarr>]
+ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [-tta <n>] [-overwrite <0|1>] [-apix <apix>] [--batch <n>] [--workers <n>] [--center <percent>] [--xla] [--format <mrc8|mrc32|zarr8|zarr32>]
 ```
 
 ### Options
@@ -132,18 +132,18 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | `--overlap` | Overlap (px) discarded at each side of an XY tile for 3D models. Default 64; raise it if tile seams are visible. |
 | `--stride` | Z stride (slices) between consecutive slabs for 3D models. Default: half the model depth. Each slab contributes its central `stride` slices, so a smaller stride means every output slice is predicted with more Z context on either side (stride 8 at depth 24: the middle 8 slices, with 8 slices of context above and below), at proportionally higher cost: stride 1 is depth/2 times slower than the default. Capped at the model depth and at the Z range the model was trained on. Ignored by 2D and 2.5D models. |
 | `--xla` | Compile the network with XLA (Linux). Can speed up inference, but Ais is tested without it. |
-| `--format` | How the segmented volumes are stored: `int8` (default), `uint16`, `float32` or `zarr`. See [Output format](#output-format). |
+| `--format` | How the segmented volumes are stored: `mrc8` (default), `mrc32`, `zarr8` or `zarr32`. See [Output format](#output-format). |
 
 ### Output format
 
 | `--format` | File | Values | Bytes per voxel |
 | --- | --- | --- | --- |
-| `int8` (default) | `.mrc` (mode 0) | 0–127 | 1 |
-| `uint16` | `.mrc` (mode 6) | 0–255 | 2 |
-| `float32` | `.mrc` (mode 2) | 0.0–1.0 | 4 |
-| `zarr` | `.zarr` (a directory, OME-Zarr) | 0–127 | 1 before compression |
+| `mrc8` (default) | `.mrc` (mode 0) | 0–127 | 1 |
+| `mrc32` | `.mrc` (mode 2) | 0.0–1.0 | 4 |
+| `zarr8` | `.zarr` (a directory, OME-Zarr) | 0–127 | 1 before compression |
+| `zarr32` | `.zarr` (a directory, OME-Zarr) | 0.0–1.0 | 4 before compression |
 
-Up to version 1.2.43, `ais segment` always wrote `uint16`. `ais pick`, easymode and Pom read all four, and older `uint16` and `int16` volumes as before; `ais pick`'s `-threshold` stays on the 0–255 scale whatever the file holds. Programs that use the values directly (ChimeraX, napari, your own scripts) see the range in the table.
+`ais pick`, easymode and Pom read all four, and the 16-bit volumes (0–255) that Ais wrote up to version 1.2.43. `ais pick`'s `-threshold` stays on the 0–255 scale whatever the file holds. Programs that use the values directly (ChimeraX, napari, your own scripts) see the range in the table.
 
 ### Running on multiple nodes
 
@@ -153,7 +153,7 @@ If a process crashes, its placeholder is sometimes left behind. The tomogram the
 
 ### Output filenames
 
-Ais, Pom, and easymode name a segmentation `<tomogram>__<model>.mrc` (double underscore) — for a tomogram `tomo_001.mrc` segmented with a model titled `ribosome`, the output is `tomo_001__ribosome.mrc`, or `tomo_001__ribosome.zarr` with `--format zarr`. The Render tab uses this convention to find the segmentations belonging to a tomogram automatically.
+Ais, Pom, and easymode name a segmentation `<tomogram>__<model>.mrc` (double underscore) — for a tomogram `tomo_001.mrc` segmented with a model titled `ribosome`, the output is `tomo_001__ribosome.mrc`, or `tomo_001__ribosome.zarr` with `--format zarr8` or `zarr32`. The Render tab uses this convention to find the segmentations belonging to a tomogram automatically.
 
 ### Examples
 

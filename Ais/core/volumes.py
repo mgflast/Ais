@@ -1,14 +1,12 @@
 """Volume files on disk: .mrc files and .zarr stores (directories), both read through zarrfile.
 
-Segmentations hold, per voxel, the network's confidence (0.0 - 1.0). How that is stored:
-  'int8'     values 0-127, one byte per voxel (MRC mode 0). The default. Mode 0 is signed, so 0-255
-             does not fit: values above 127 would read as negative in mrcfile, ChimeraX and napari.
-  'uint16'   values 0-255, two bytes per voxel (MRC mode 6). What ais segment wrote up to 1.2.43:
-             the array is uint8, which mrcfile stores as uint16 because MRC has no unsigned 8-bit mode.
-  'float32'  values 0.0-1.0, four bytes per voxel (MRC mode 2).
-  'zarr'     int8 values 0-127 in a compressed .zarr store (an OME-Zarr directory).
+Segmentations hold, per voxel, the network's confidence (0.0 - 1.0), stored as:
+  'mrc8'    .mrc, int8 values 0-127 (MRC mode 0; signed, so 0-255 would not fit). The default.
+  'mrc32'   .mrc, float32 values 0.0-1.0.
+  'zarr8'   .zarr store (OME-Zarr directory), int8 values 0-127.
+  'zarr32'  .zarr store, float32 values 0.0-1.0.
 Readers tell them apart by the data type: int8 is 0-127, float is 0-1, any other integer type
-(uint8, uint16, and int16 from older tools) is 0-255.
+(uint16 written by Ais up to 1.2.43, uint8, int16) is 0-255.
 """
 import glob
 import os
@@ -20,12 +18,21 @@ MRC_EXT = '.mrc'
 ZARR_EXT = '.zarr'
 VOLUME_EXTENSIONS = (MRC_EXT, ZARR_EXT)
 
-SEGMENTATION_FORMATS = ('int8', 'uint16', 'float32', 'zarr')
-DEFAULT_SEGMENTATION_FORMAT = 'int8'
+SEGMENTATION_FORMATS = ('mrc8', 'mrc32', 'zarr8', 'zarr32')
+DEFAULT_SEGMENTATION_FORMAT = 'mrc8'
+_FORMAT_ALIASES = {'int8': 'mrc8', 'uint16': 'mrc8', 'float32': 'mrc32', 'zarr': 'zarr8'}
+
+
+def segmentation_format(name):
+    """The format for a --format value; raises ValueError for an unknown one."""
+    fmt = _FORMAT_ALIASES.get(name, name)
+    if fmt not in SEGMENTATION_FORMATS:
+        raise ValueError(f"Unknown segmentation format '{name}' - choose one of {', '.join(SEGMENTATION_FORMATS)}.")
+    return fmt
 
 
 def volume_ext(output_format):
-    return ZARR_EXT if output_format == 'zarr' else MRC_EXT
+    return ZARR_EXT if output_format.startswith('zarr') else MRC_EXT
 
 
 def is_volume(path):
@@ -86,13 +93,9 @@ def volume_nbytes(path):
 
 def encode_segmentation(seg, output_format=DEFAULT_SEGMENTATION_FORMAT):
     """Turn a segmentation (float, 0.0 - 1.0) into the array that is written."""
-    if output_format in ('int8', 'zarr'):
+    if segmentation_format(output_format).endswith('8'):
         return (seg * 127).astype(np.int8)
-    if output_format == 'uint16':
-        return (seg * 255).astype(np.uint8)
-    if output_format == 'float32':
-        return seg.astype(np.float32)
-    raise ValueError(f"Unknown segmentation format '{output_format}' - choose one of {', '.join(SEGMENTATION_FORMATS)}.")
+    return seg.astype(np.float32)
 
 
 def threshold_for_dtype(threshold, dtype):

@@ -1,7 +1,7 @@
 import os, sys, time, math, shutil, shlex, multiprocessing, glob, itertools, glfw, json, random, fnmatch
 import zarrfile as mrcfile   # mrcfile's API; also reads and writes .zarr stores
 from collections import Counter
-from Ais.core.volumes import (ZARR_EXT, SEGMENTATION_FORMATS, DEFAULT_SEGMENTATION_FORMAT, volume_ext, is_volume,
+from Ais.core.volumes import (ZARR_EXT, segmentation_format, DEFAULT_SEGMENTATION_FORMAT, volume_ext, is_volume,
                               glob_volumes, one_per_stem, find_volume, remove_volume, encode_segmentation)
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'  # suppress TF C++ INFO and WARNING before import
 from Ais.core.se_frame import SEFrame
@@ -517,8 +517,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
 
 
 def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus, test_time_augmentation=1, parallel=1, overwrite=0, processing_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=None, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format=DEFAULT_SEGMENTATION_FORMAT):
-    if output_format not in SEGMENTATION_FORMATS:   # fail before any GPU process starts or claims an output
-        raise ValueError(f"Unknown segmentation format '{output_format}' - choose one of {', '.join(SEGMENTATION_FORMATS)}.")
+    output_format = segmentation_format(output_format)   # fail before any GPU process starts or claims an output
     if n_workers is None:
         n_workers = min(16, max(1, (os.cpu_count() or 1) // len(gpus)))
     if not os.path.isabs(model_path):
