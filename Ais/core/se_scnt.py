@@ -36,7 +36,7 @@ import tarfile
 import tempfile
 
 import numpy as np
-import mrcfile
+import zarrfile as mrcfile   # mrcfile's API; also reads .zarr stores
 import tifffile
 from skimage.transform import resize
 from Ais.core.normalization import global_stats, NORM_GLOBAL_MAD

@@ -110,7 +110,7 @@ ais train -t training_data/128x128x1_Membrane.scnt -name Membrane -ou models -gp
 Apply a trained model (`.scnm`) to segment `.mrc` volumes without the GUI.
 
 ```
-ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [-tta <n>] [-overwrite <0|1>] [-apix <apix>] [--batch <n>] [--workers <n>] [--center <percent>] [--xla]
+ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [-tta <n>] [-overwrite <0|1>] [-apix <apix>] [--batch <n>] [--workers <n>] [--center <percent>] [--xla] [--format <int8|uint16|float32|zarr>]
 ```
 
 ### Options
@@ -132,6 +132,18 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | `--overlap` | Overlap (px) discarded at each side of an XY tile for 3D models. Default 64; raise it if tile seams are visible. |
 | `--stride` | Z stride (slices) between consecutive slabs for 3D models. Default: half the model depth. Each slab contributes its central `stride` slices, so a smaller stride means every output slice is predicted with more Z context on either side (stride 8 at depth 24: the middle 8 slices, with 8 slices of context above and below), at proportionally higher cost: stride 1 is depth/2 times slower than the default. Capped at the model depth and at the Z range the model was trained on. Ignored by 2D and 2.5D models. |
 | `--xla` | Compile the network with XLA (Linux). Can speed up inference, but Ais is tested without it. |
+| `--format` | How the segmented volumes are stored: `int8` (default), `uint16`, `float32` or `zarr`. See [Output format](#output-format). |
+
+### Output format
+
+| `--format` | File | Values | Bytes per voxel |
+| --- | --- | --- | --- |
+| `int8` (default) | `.mrc` (mode 0) | 0–127 | 1 |
+| `uint16` | `.mrc` (mode 6) | 0–255 | 2 |
+| `float32` | `.mrc` (mode 2) | 0.0–1.0 | 4 |
+| `zarr` | `.zarr` (a directory, OME-Zarr) | 0–127 | 1 before compression |
+
+Up to version 1.2.43, `ais segment` always wrote `uint16`. `ais pick`, easymode and Pom read all four, and older `uint16` and `int16` volumes as before; `ais pick`'s `-threshold` stays on the 0–255 scale whatever the file holds. Programs that use the values directly (ChimeraX, napari, your own scripts) see the range in the table.
 
 ### Running on multiple nodes
 
@@ -141,7 +153,7 @@ If a process crashes, its placeholder is sometimes left behind. The tomogram the
 
 ### Output filenames
 
-Ais, Pom, and easymode name a segmentation `<tomogram>__<model>.mrc` (double underscore) — for a tomogram `tomo_001.mrc` segmented with a model titled `ribosome`, the output is `tomo_001__ribosome.mrc`. The Render tab uses this convention to find the segmentations belonging to a tomogram automatically.
+Ais, Pom, and easymode name a segmentation `<tomogram>__<model>.mrc` (double underscore) — for a tomogram `tomo_001.mrc` segmented with a model titled `ribosome`, the output is `tomo_001__ribosome.mrc`, or `tomo_001__ribosome.zarr` with `--format zarr`. The Render tab uses this convention to find the segmentations belonging to a tomogram automatically.
 
 ### Examples
 
@@ -165,7 +177,7 @@ ais pick -d <data_directory...> -t <target> [-ou <output_directory>] [-threshold
 | `-d`, `--data_directory` | Directory of input segmentation `.mrc` files. **Required.** |
 | `-t`, `--target` | Feature to pick. For volumes named `<tomo>__Ribosome.mrc`, `-t Ribosome` selects them. **Required.** |
 | `-ou`, `--output_directory` | Where to save the `.star` files. Default: the input directory. |
-| `-threshold` | Threshold applied before finding maxima. Default 128 (Ais volumes are 0–255). |
+| `-threshold` | Threshold applied before finding maxima, on the 0–255 scale whatever format the volumes are in. Default 128. |
 | `-spacing`, `-spacing-px` | Minimum distance between particles, in Ångström (`-spacing`) or voxels (`-spacing-px`). |
 | `-size`, `-size-px` | Minimum particle size, in cubic Ångström (`-size`) or voxels (`-size-px`). |
 | `-m`, `--margin` | Margin (px) to avoid picking near tomogram edges. Default 16. |
@@ -203,7 +215,7 @@ ais pick -d segmentations -t Ribosome -ou coordinates -threshold 128 -spacing 25
 ais pick -d segmentations -t Microtubule -ou coordinates -filament -length 800 -spacing 82
 ```
 
-When picking from Ais volumes, values are 0–255 and 128 is a good default threshold. Use the Ais 3D renderer or ChimeraX to find appropriate threshold, spacing, and size values that work for your target.
+`-threshold` is on the 0–255 scale for every output format, and 128 is a good default. Use the Ais 3D renderer or ChimeraX to find appropriate threshold, spacing, and size values that work for your target.
 
 ## `ais convert`
 

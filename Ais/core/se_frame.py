@@ -1,6 +1,7 @@
 from itertools import count
 import numpy as np
-import mrcfile
+import zarrfile as mrcfile   # mrcfile's API; also reads .zarr stores
+from Ais.core.volumes import threshold_for_dtype, volume_nbytes, glob_volumes, one_per_stem, find_volume
 from Ais.core.opengl_classes import *
 import datetime
 import Ais.core.config as cfg
@@ -569,7 +570,9 @@ class Segmentation:
         self.texture.update(self.data, self.width, self.height)
 
     def import_slice(self, path, threshold=128):
-        data = mrcfile.mmap(path).data[self.current_slice, :, :]
+        m = mrcfile.mmap(path)
+        data = np.asarray(m.data[self.current_slice, :, :])
+        threshold = threshold_for_dtype(threshold, m.data.dtype)   # the 0-255 slider, on this file's scale
         if data.shape != (self.height, self.width):
             raise Exception("Selected .mrc does not have the same dimensions as this Feature's parent .mrc")
         self.slices[self.current_slice] = (data > threshold).astype(np.uint8)
@@ -581,6 +584,7 @@ class Segmentation:
 
     def import_mrc(self, path, threshold=128):
         data = mrcfile.read(path)
+        threshold = threshold_for_dtype(threshold, data.dtype)   # the 0-255 slider, on this file's scale
         if data.shape != (self.parent.n_slices, self.height, self.width):
             raise Exception("Selected .mrc does not have the same dimensions as this Feature's parent .mrc")
         self.slices = dict()
@@ -666,7 +670,7 @@ class SurfaceModel:
         # check whether there are any models or features with the same name, if so, give it that color:
         self.set_colour()
         self.data = None
-        self.size_mb = os.path.getsize(self.path) * 1e-6
+        self.size_mb = volume_nbytes(self.path) * 1e-6   # a .zarr store is a directory
         self.binned_data = None
 
         self.blobs = dict()

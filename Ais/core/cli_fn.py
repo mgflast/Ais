@@ -1,5 +1,8 @@
-import os, sys, time, math, shutil, shlex, multiprocessing, glob, itertools, glfw, mrcfile, json, random, fnmatch
+import os, sys, time, math, shutil, shlex, multiprocessing, glob, itertools, glfw, json, random, fnmatch
+import zarrfile as mrcfile   # mrcfile's API; also reads and writes .zarr stores
 from collections import Counter
+from Ais.core.volumes import (ZARR_EXT, SEGMENTATION_FORMATS, DEFAULT_SEGMENTATION_FORMAT, volume_ext, is_volume,
+                              glob_volumes, one_per_stem, find_volume, remove_volume, encode_segmentation)
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'  # suppress TF C++ INFO and WARNING before import
 from Ais.core.se_frame import SEFrame
 from Ais.core.se_model import SEModel
@@ -265,22 +268,39 @@ def _bin_volume_xy(vol, b=1):
 
 
 _PLACEHOLDER_BYTES = 8192   # the 10x10x10 claim file is ~5 kB; a real segmentation is megabytes
+_PLACEHOLDER_SHAPE = (10, 10, 10)
 _claimed_outputs = set()    # claim files THIS process wrote and has not yet overwritten with real data
 
 
 def _claim_output(path, overwrite=False):
-    """Write the placeholder that marks a tomogram as taken. Without overwrite the file is created
-    exclusively (O_EXCL), so of two jobs that reach the same tomogram at once only one gets it."""
+    """Write the placeholder that marks a tomogram as taken. Without overwrite it is created
+    exclusively (O_EXCL for a .mrc file, mkdir for a .zarr store), so of two jobs that reach the
+    same tomogram at once only one gets it."""
     if not overwrite:
         try:
-            open(path, 'xb').close()
+            if path.endswith(ZARR_EXT):
+                os.mkdir(path)
+            else:
+                open(path, 'xb').close()
         except FileExistsError:
             return False
     _claimed_outputs.add(path)
     with mrcfile.new(path, overwrite=True) as mrc:
-        mrc.set_data(np.zeros((10, 10, 10), dtype=np.float32))
+        mrc.set_data(np.zeros(_PLACEHOLDER_SHAPE, dtype=np.float32))
         mrc.voxel_size = 1.0
     return True
+
+
+def _is_placeholder(path):
+    """A claim file, not a segmentation. A .mrc by its size; a .zarr store by its shape (a store
+    whose header cannot be read yet is an unfinished claim)."""
+    if os.path.isdir(path):
+        try:
+            with mrcfile.open(path, header_only=True) as m:
+                return (int(m.header.nz), int(m.header.ny), int(m.header.nx)) == _PLACEHOLDER_SHAPE
+        except Exception:
+            return True
+    return os.path.getsize(path) <= _PLACEHOLDER_BYTES
 
 
 def _release_output(path, remove=False):
@@ -288,7 +308,7 @@ def _release_output(path, remove=False):
     _claimed_outputs.discard(path)
     if remove:
         try:
-            os.remove(path)
+            remove_volume(path)
         except OSError:
             pass
 
@@ -296,12 +316,12 @@ def _release_output(path, remove=False):
 def _drop_claimed_outputs():
     """Remove the claim files this process is still holding, on cancellation. Only its own: sibling
     jobs on other nodes segment into the same directory, and their claim files mark tomograms they
-    are still working on. The size check keeps a just-finished real segmentation safe."""
+    are still working on. The placeholder check keeps a just-finished real segmentation safe."""
     for path in list(_claimed_outputs):
         _claimed_outputs.discard(path)
         try:
-            if os.path.getsize(path) <= _PLACEHOLDER_BYTES:
-                os.remove(path)
+            if _is_placeholder(path):
+                remove_volume(path)
         except OSError:
             pass
 
@@ -315,7 +335,7 @@ def _install_claim_cleanup():
         pass
 
 
-def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_augmentation=1, overwrite=False, model_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=4, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False):
+def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_augmentation=1, overwrite=False, model_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=4, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format=DEFAULT_SEGMENTATION_FORMAT):
     from Ais.core.keras_compat import KERAS_3, with_free_input
 
     _install_claim_cleanup()
@@ -386,7 +406,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
                 seg = zoom(seg, (1.0, sy, sx), order=1, prefilter=False)
             if postprocessing_sigma != (0, 0, 0):
                 seg = gaussian_filter(seg, np.array(postprocessing_sigma) / prepared['volume_apix'])
-            seg = (seg * 255).astype(np.uint8)
+            seg = encode_segmentation(seg, output_format)
             with mrcfile.new(out_path, overwrite=True) as mrc:
                 mrc.set_data(seg)
                 mrc.voxel_size = prepared['in_voxel_size']
@@ -409,7 +429,7 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
 
     def _submit_preproc():
         for j, p in enumerate(data_paths):
-            out_path = os.path.join(output_dir, os.path.basename(os.path.splitext(p)[0]) + "__" + se_model.title + ".mrc")
+            out_path = os.path.join(output_dir, os.path.basename(os.path.splitext(p)[0]) + "__" + se_model.title + volume_ext(output_format))
             if os.path.exists(out_path) and not overwrite:   # cheap pre-filter; the inference loop
                 preproc_q.put(('skip', j, p, out_path, None))   # checks again just before it starts
             else:
@@ -496,7 +516,9 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
         sys.exit(1)
 
 
-def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus, test_time_augmentation=1, parallel=1, overwrite=0, processing_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=None, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False):
+def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus, test_time_augmentation=1, parallel=1, overwrite=0, processing_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=None, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format=DEFAULT_SEGMENTATION_FORMAT):
+    if output_format not in SEGMENTATION_FORMATS:   # fail before any GPU process starts or claims an output
+        raise ValueError(f"Unknown segmentation format '{output_format}' - choose one of {', '.join(SEGMENTATION_FORMATS)}.")
     if n_workers is None:
         n_workers = min(16, max(1, (os.cpu_count() or 1) // len(gpus)))
     if not os.path.isabs(model_path):
@@ -521,7 +543,7 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
         output_directory = os.path.join(os.getcwd(), output_directory)
     os.makedirs(output_directory, exist_ok=True)
 
-    # Collect all .mrc inputs from all patterns
+    # Collect all .mrc / .zarr inputs from all patterns
     all_data_paths = []
     for p in patterns:
         if p.endswith('.txt') and os.path.isfile(p):
@@ -529,27 +551,26 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
             with open(p) as f:
                 for line in f:
                     entry = line.strip()
-                    if entry and not entry.endswith('.mrc'):
-                        entry += '.mrc'
                     if entry:
-                        all_data_paths.append(entry)
-        elif os.path.isdir(p):
-            # Treat as directory: pick up all .mrc files
-            matches = glob.glob(os.path.join(p, "*.mrc"))
-            all_data_paths.extend(matches)
+                        if not is_volume(entry):
+                            entry += '.mrc'
+                        all_data_paths.append(find_volume(entry) or entry)   # the .zarr if only that exists
+        elif os.path.isdir(p) and not p.rstrip('/\\').endswith(ZARR_EXT):
+            # Treat as directory: pick up all .mrc files and .zarr stores
+            all_data_paths.extend(glob_volumes(os.path.join(p, "*.mrc")))
         else:
-            # Treat as glob pattern or explicit file
-            matches = glob.glob(p)
+            # Treat as glob pattern or explicit file (a .zarr store is a directory, but one volume)
+            matches = glob.glob(p.rstrip('/\\'))
             all_data_paths.extend(matches)
 
     # dedupe + sort to a canonical order, then shuffle with a fixed seed: a many-dataset run
     # interleaves datasets (a representative mix sooner) but the order is reproducible - the same
     # set of tomograms always yields the same (pseudo-random) order
-    all_data_paths = sorted(f for f in set(all_data_paths) if os.path.splitext(f)[-1] == ".mrc")
+    all_data_paths = sorted(f for f in set(all_data_paths) if is_volume(f))
     random.Random(0).shuffle(all_data_paths)
 
     if len(all_data_paths) == 0:
-        print(f"No .mrc files found for data_directory={patterns}. Nothing to do.")
+        print(f"No .mrc or .zarr volumes found for data_directory={patterns}. Nothing to do.")
         return
 
     # Divide work over GPUs
@@ -579,7 +600,8 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
                     overlap,
                     data_apix,
                     z_stride,
-                    xla
+                    xla,
+                    output_format
                 ),
             )
             processes.append(p)
@@ -608,7 +630,8 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
             overlap,
             data_apix,
             z_stride,
-            xla
+            xla,
+            output_format
         )
 
 
@@ -1014,8 +1037,8 @@ def _read_subset_txt(subset_path):
             if not entry:
                 continue
             base = entry.replace('\\', '/').rsplit('/', 1)[-1]
-            if base.endswith('.mrc'):
-                base = base[:-4]
+            if is_volume(base):
+                base = os.path.splitext(base)[0]
             names.add(base)
     return names
 
@@ -1025,7 +1048,7 @@ def dispatch_parallel_pick(target, data_directory, output_directory, margin, thr
     output_directory = os.path.abspath(output_directory)
 
     os.makedirs(output_directory, exist_ok=True)
-    all_data_paths = glob.glob(os.path.join(data_directory, f"*__{target}.mrc"))
+    all_data_paths = one_per_stem(glob_volumes(os.path.join(data_directory, f"*__{target}.mrc")))
 
     if subset is not None:
         subset_names = _read_subset_txt(subset)
@@ -1047,11 +1070,12 @@ def dispatch_parallel_pick(target, data_directory, output_directory, margin, thr
                         subset = json.load(sf)['tomos']
                         print(subset)
                         for t in subset:
-                            all_data_paths.append(os.path.join(data_directory, f"{t}__{target}.mrc"))
+                            seg_path = os.path.join(data_directory, f"{t}__{target}.mrc")
+                            all_data_paths.append(find_volume(seg_path) or seg_path)
 
 
         pom_capp_info_str = f"in selected Pom subsets: {', '.join(subsets)}"
-    print(f'Found {len(all_data_paths)} files with pattern {os.path.join(data_directory, f"*__{target}.mrc")} {pom_capp_info_str}. Picking in {"blob" if not filament else "filament"} mode.')
+    print(f'Found {len(all_data_paths)} files with pattern {os.path.join(data_directory, f"*__{target}.mrc")} (or .zarr) {pom_capp_info_str}. Picking in {"blob" if not filament else "filament"} mode.')
     data_div = {p_id: list() for p_id in range(parallel)}
     for p_id, data_path in zip(itertools.cycle(range(parallel)), all_data_paths):
         data_div[p_id].append(data_path)

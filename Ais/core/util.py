@@ -5,7 +5,7 @@ import tifffile
 import glob
 from Ais.core import config as cfg
 import time
-import mrcfile
+import zarrfile as mrcfile   # mrcfile's API; also reads .zarr stores
 from scipy.ndimage import label, distance_transform_edt
 from skimage.feature import peak_local_max
 import starfile
@@ -45,7 +45,9 @@ def add_particle_ids(df, volume_path, column='aisParticleID'):
     2e-3 at 50M. Deliberately not longer - a shared id is about as harmful as the duplicate
     particles a set that size already holds. 8 characters would be too short (a 1-in-370 collision
     at 1M, and 1-in-4 at 10M)."""
-    tag = os.path.basename(volume_path)
+    tag = os.path.basename(volume_path.rstrip('/\\'))
+    if tag.endswith('.zarr'):   # the same ids whether the segmentation is a .mrc or a .zarr
+        tag = tag[:-len('.zarr')] + '.mrc'
     fields = ('rlnCoordinateX', 'rlnCoordinateY', 'rlnCoordinateZ',
               'rlnAngleRot', 'rlnAngleTilt', 'rlnAnglePsi')
     vals = [df[f].to_numpy(dtype=float) if f in df.columns else None for f in fields]

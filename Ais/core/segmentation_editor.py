@@ -1860,9 +1860,9 @@ class SegmentationEditor:
                     directories = cfg.settings["SEARCH_DIRECTORIES"] + [SegmentationEditor.seg_folder]
                     print(f'Searching for segmentations related to {se_frame.path} in:')
                     for d in directories:
-                        files += glob.glob(os.path.join(d, os.path.basename(os.path.splitext(se_frame.path)[0]) + "__*.mrc"))
-                        print(f"\t", os.path.join(d, os.path.basename(os.path.splitext(se_frame.path)[0]) + "__*.mrc"))
-                    for f in sorted(files):
+                        files += glob_volumes(os.path.join(d, os.path.basename(os.path.splitext(se_frame.path)[0]) + "__*.mrc"))
+                        print(f"\t", os.path.join(d, os.path.basename(os.path.splitext(se_frame.path)[0]) + "__*.mrc (or .zarr)"))
+                    for f in one_per_stem(files):
                         print(f'\t{f}')
                         cfg.se_surface_models.append(SurfaceModel(f, se_frame.pixel_size))
                     # set the size of the volume spanning box
@@ -3572,11 +3572,11 @@ class SegmentationEditor:
     def launch_export_coordinates(feature, mesh=False, star_format=True):
         try:
             if SegmentationEditor.EXTRACT_ALL:
-                datasets = glob.glob(os.path.join(SegmentationEditor.seg_folder, f'*__{feature.title}.mrc'))
+                datasets = one_per_stem(glob_volumes(os.path.join(SegmentationEditor.seg_folder, f'*__{feature.title}.mrc')))
             else:
                 se_frame = cfg.se_active_frame
                 print(os.path.join(SegmentationEditor.seg_folder, f'{se_frame.title}__{feature.title}.mrc'))
-                datasets = glob.glob(os.path.join(SegmentationEditor.seg_folder, f'{se_frame.title}__{feature.title}.mrc'))[0]
+                datasets = one_per_stem(glob_volumes(os.path.join(SegmentationEditor.seg_folder, f'{se_frame.title}__{feature.title}.mrc')))[0]
 
             # TODO: remove datasets that aren't open in Ais
 
@@ -3887,7 +3887,8 @@ class SegmentationEditor:
             dust = list()
             for m in surface_models:
                 paths.append(m.path)
-                level.append(m.level)
+                # the level is on the 0-255 scale; ChimeraX uses the file's values (int8 0-127, float 0-1)
+                level.append(threshold_for_dtype(m.level, mrcfile.mmap(m.path).data.dtype))
                 colour.append(m.colour)
                 dust.append(m.dust)
             script_path = SegmentationEditor._write_launch_script("open_in_chimerax.py", {
