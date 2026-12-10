@@ -326,12 +326,46 @@ def _drop_claimed_outputs():
             pass
 
 
+def _exit_on_sigterm(signum, frame):
+    import signal
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)   # Slurm and the parent both send one; the second must not cut the cleanup short
+    sys.exit(1)
+
+
+def _join_workers(processes, grace=60):
+    """Wait for the worker processes. On SIGTERM (scancel) pass it on and give the workers time to
+    drop their claims before exiting: Slurm kills the rest of the job step once this process is gone."""
+    import signal
+
+    def stop(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for p in processes:
+            if p.is_alive():
+                p.terminate()
+        deadline = time.time() + grace
+        for p in processes:
+            p.join(timeout=max(0.0, deadline - time.time()))
+        for p in processes:
+            if p.is_alive():
+                p.kill()
+        sys.stdout.flush()
+        os._exit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        for p in processes:
+            while p.is_alive():   # a timeout, so the handler also gets to run on Windows
+                p.join(timeout=1)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def _segmentation_thread(*args, **kwargs):
     """Run in a multiprocessing child, which exits without atexit handlers: the cleanup is a
     finally, and SIGTERM (scancel, terminate()) is turned into SystemExit so that it runs."""
     import signal
     try:
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        signal.signal(signal.SIGTERM, _exit_on_sigterm)
     except (ValueError, OSError):
         pass
     try:
@@ -617,8 +651,7 @@ def dispatch_parallel_segment(model_path, data_patterns, output_directory, gpus,
             processes.append(p)
             p.start()
 
-        for p in processes:
-            p.join()
+        _join_workers(processes)
         if any(p.exitcode != 0 for p in processes):
             sys.exit(1)
     else:
