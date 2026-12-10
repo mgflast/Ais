@@ -123,6 +123,9 @@ class Window:
         self.window_size_changed = True
 
     def scroll_callback(self, _, dx, dy):
+        # macOS turns shift + wheel into horizontal scrolling, but shift + scroll zooms in Ais
+        if IS_MACOS and dy == 0 and self._key_down(glfw.KEY_LEFT_SHIFT, glfw.KEY_RIGHT_SHIFT):
+            dx, dy = 0.0, dx
         self.scroll_delta = [dx, dy]
 
     def mouse_button_callback(self, _, button, action, mods):
@@ -143,10 +146,13 @@ class Window:
     def drop_file_callback(self, window, paths):
         self.dropped_files = paths
 
+    def _key_down(self, *keys):
+        return any(glfw.get_key(self.glfw_window, k) == glfw.PRESS for k in keys)
+
     def get_mouse_button(self, button):
         # no middle button on most mac mice/trackpads so use option + left-drag instead
         if IS_MACOS and button in (glfw.MOUSE_BUTTON_LEFT, glfw.MOUSE_BUTTON_MIDDLE):
-            alt = glfw.get_key(self.glfw_window, glfw.KEY_LEFT_ALT) == glfw.PRESS or glfw.get_key(self.glfw_window, glfw.KEY_RIGHT_ALT) == glfw.PRESS
+            alt = self._key_down(glfw.KEY_LEFT_ALT, glfw.KEY_RIGHT_ALT)
             left = glfw.get_mouse_button(self.glfw_window, glfw.MOUSE_BUTTON_LEFT) == glfw.PRESS
             if button == glfw.MOUSE_BUTTON_LEFT:
                 return left and not alt

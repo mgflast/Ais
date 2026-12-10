@@ -104,3 +104,5 @@ See [Model-assisted annotation](../features/model_assisted_annotation.md) for mo
 | Set active tomogram | `↑` / `↓` |
 | Switch tab (Segmentation / Models / Export / Render) | `1` / `2` / `3` / `4` |
 | Quick-save annotated tomogram | `CTRL` + `S` |
+
+On macOS, `CMD` works as `CTRL`, and `OPTION` + left mouse button as the middle mouse button.

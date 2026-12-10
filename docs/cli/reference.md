@@ -56,7 +56,7 @@ ais train -t <training_data...> -ou <output_directory> -gpu <gpu_ids> -a <archit
 | --- | --- |
 | `-t`, `--training_data` | Path(s) to the `.scnt` file(s), or to the directory of an unpacked `.scnt` (read in place, not copied). Several may be given (`-t a.scnt b.scnt`); their samples are pooled. All must share the same box size and depth. |
 | `-ou`, `--output_directory` | Directory to save the model in. Default: current directory. |
-| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,2,3`. Default `0`. On macOS this option is not requred and has no effect (no multi-GPU training). |
+| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,2,3`. Default `0`. On macOS this option is not required and has no effect (no multi-GPU training). |
 | `-a`, `--model_architecture` | Which architecture to train — its index or its title, e.g. `10` or `'VGGNet M'`. Run `ais train -models` to print a list of available architectures. |
 | `-name`, `--model_name` | Model name. Saved as `output_directory/{name}.scnm`. |
 | `-e`, `--epochs` | Number of epochs. Default 50. |
@@ -120,7 +120,7 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | `-m`, `--model_path` | Path to the model file (`.scnm`). **Required.** |
 | `-d`, `--data` | One or more directories, files, or glob patterns for `.mrc` files, e.g. `/data/volumes`, `volumes/035*.mrc volumes/036*.mrc`. **Required.** |
 | `-ou`, `--output_directory` | Directory to save the output. **Required.** |
-| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,3,4`. **Required on Linux/Windows.** |
+| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,3,4`. **Required on Linux/Windows**; optional on macOS (default `0`). |
 | `-tta`, `--test-time-augmentation` | Integer 1–8. If 1 (default), no test-time augmentation. If 2–8, differently oriented copies of the input are segmented and averaged (`[0, 90, 180, 270, 0*, 90*, 180*, 270*]`, `*` =  flip in X). |
 | `-overwrite` | If `1`, tomograms that already have a segmentation in the output directory are re-segmented. Default `0`: they are skipped. See [Running on multiple nodes](#running-on-multiple-nodes). |
 | `-apix`, `--processing_apix` | Process at this pixel size (Å/px) instead of the model's trained scale. |

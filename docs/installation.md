@@ -57,5 +57,5 @@ python -c "import tensorflow as tf; print(tf.config.list_physical_devices())"
 
 - `ais segment -gpu` is optional, as the single Metal GPU is used.
 - `--xla` is ignored with a warning. `ais train` skips `MirroredStrategy`, so multi-GPU options have no effect.
-- `OPTION` + `left mouse button` can be used in place of the middle mouse button, which most Macs lack.
+- `CMD` works as `CTRL` (e.g. `CMD` + `S` to save), and `OPTION` + `left mouse button` can be used in place of the middle mouse button, which most Macs lack.
 - Image filters and the 3D overlay ray trace run as fragment shaders, as macOS OpenGL stops at version 4.1. Results are intended to match the compute-shader versions used on Windows and Linux, but images may not be pixel-identical.

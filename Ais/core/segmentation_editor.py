@@ -19,6 +19,10 @@ import tempfile
 import shutil
 from time import sleep
 from Ais.core.util import pick_particles, icosphere_va
+from Ais.core.platform import IS_MACOS
+
+# Cmd works as Ctrl on macOS (cmd + S saves, cmd + scroll sets the brush size, ...)
+_CTRL_KEYS = (glfw.KEY_LEFT_CONTROL, glfw.KEY_RIGHT_CONTROL) + ((glfw.KEY_LEFT_SUPER, glfw.KEY_RIGHT_SUPER) if IS_MACOS else ())
 EMBEDDED = False
 try:
     import scNodes.core.config as scn_cfg
@@ -510,7 +514,7 @@ class SegmentationEditor:
                 if SegmentationEditor.is_ctrl_down() and active_feature is not None:
                     active_feature.brush_size += 0.5 * self.window.scroll_delta[1]                    # ctrl + scroll (middle-drag handled in _update_brush_resize)
                     active_feature.brush_size = max([1, active_feature.brush_size])
-                if imgui.is_key_pressed(glfw.KEY_S) and not imgui.is_key_down(glfw.KEY_LEFT_CONTROL):
+                if imgui.is_key_pressed(glfw.KEY_S) and not SegmentationEditor.is_ctrl_down():
                     idx = 0 if active_feature not in active_frame.features else active_frame.features.index(active_feature)
                     idx = (idx + 1) % len(active_frame.features)
                     cfg.se_active_frame.active_feature = cfg.se_active_frame.features[idx]
@@ -4016,7 +4020,7 @@ class SegmentationEditor:
 
     @staticmethod
     def is_ctrl_down():
-        return imgui.is_key_down(glfw.KEY_LEFT_CONTROL) or imgui.is_key_down(glfw.KEY_RIGHT_CONTROL)
+        return any(imgui.is_key_down(k) for k in _CTRL_KEYS)
 
 
 class Brush:
