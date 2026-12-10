@@ -691,9 +691,11 @@ class SegmentationEditor:
                 # only one command for now:
                 #   open <filepath> slice <n>
                 if bars[0] == "open":
-                    if os.path.exists('C:/Users/Mart Last'):  # (mart specific hack 260408)
-                        bars[1] = bars[1].replace('/cephfs/mlast', 'Z:\\')
-                        print(f"trigger: substitute '/cephfs/mlast' > 'Z:\\'")
+                    # (mart specific hack 260408) Pom on the cluster writes /cephfs/mlast paths; on
+                    # Windows machines with that share mounted as Z: (LMB PC, laptop), translate.
+                    if os.name == 'nt' and bars[1].startswith('/cephfs/mlast') and os.path.exists('Z:\\'):
+                        bars[1] = bars[1].replace('/cephfs/mlast', 'Z:', 1)
+                        print(f"trigger: substitute '/cephfs/mlast' > 'Z:'")
                     filetype = os.path.splitext(bars[1])[-1]
                     if filetype in ['.mrc', cfg.filetype_segmentation]:
                         dataset_already_imported = False
@@ -3023,11 +3025,17 @@ class SegmentationEditor:
                         if sval == 0.0:
                             continue
                         clr = cfg.COLOUR_POSITIVE if sval == 1.0 else cfg.COLOUR_NEGATIVE
+                        # box footprint as _create_training_set extracts it: resampled to the
+                        # training-set pixel size, unless that is within 5% of the tomogram's own.
+                        trainset_apix = SegmentationEditor.trainset_apix if SegmentationEditor.trainset_apix > 0 else 10.0
+                        native_apix = f.parent.pixel_size * 10.0
+                        if native_apix and abs(native_apix / trainset_apix - 1.0) >= 0.05:
+                            box_size = trainset_apix * self.trainset_boxsize / 10.0
+                        else:
+                            box_size = f.parent.pixel_size * self.trainset_boxsize
                         for box in f.boxes[f.current_slice]:
                             box_x_pos = frame_xy[0] + (box[0] - f.parent.width / 2) * f.parent.pixel_size
                             box_y_pos = frame_xy[1] + (box[1] - f.parent.height / 2) * f.parent.pixel_size
-                            #box_size = SegmentationEditor.trainset_apix * self.trainset_boxsize / 10.0
-                            box_size = f.parent.pixel_size * self.trainset_boxsize
                             SegmentationEditor.renderer.add_square((box_x_pos, box_y_pos), box_size, clr)
             if self.active_tab != "Render":
                 overlay_blend_mode = SegmentationEditor.BLEND_MODES[SegmentationEditor.BLEND_MODES_LIST[SegmentationEditor.OVERLAY_BLEND_MODE]]
