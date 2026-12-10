@@ -1,4 +1,4 @@
-﻿from setuptools import setup, find_packages
+from setuptools import setup, find_packages
 import shutil
 # how to release:
 # UPDATE VERSION IN 2 PLACES: Ais/core/config.py, setup.py
@@ -33,7 +33,7 @@ setup(
         "PyOpenGL>=3.1.6",
         "numpy>=1.23.2,<2.0",
         "mrcfile>=1.4.3",
-        "zarrfile>=0.1.0",
+        "zarrfile>=0.2.1",
         "Pillow>=9.2.0",
         "scipy>=1.11.0",
         "tifffile>=2022.8.12",
