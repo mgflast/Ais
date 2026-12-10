@@ -1,4 +1,6 @@
 import Ais.core.config as cfg
+import Ais.core.micrographs as micrographs
+micrographs.enable()   # 2D .mrc micrographs open as single-slice volumes; tomograms unaffected
 from Ais.core.volumes import segmentation_format
 from Ais.core.platform import IS_MACOS
 import argparse

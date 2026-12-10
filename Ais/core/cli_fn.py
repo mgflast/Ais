@@ -1,5 +1,7 @@
 import os, sys, time, math, shutil, shlex, multiprocessing, glob, itertools, glfw, json, random, fnmatch
 import zarrfile as mrcfile   # mrcfile's API; also reads and writes .zarr stores
+import Ais.core.micrographs as micrographs
+micrographs.enable()   # again here: spawned segment/extract workers import this module, not Ais.main
 from collections import Counter
 from Ais.core.volumes import (ZARR_EXT, segmentation_format, DEFAULT_SEGMENTATION_FORMAT, volume_ext, is_volume,
                               glob_volumes, one_per_stem, find_volume, remove_volume, encode_segmentation)
