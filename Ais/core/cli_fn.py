@@ -326,19 +326,26 @@ def _drop_claimed_outputs():
             pass
 
 
-def _install_claim_cleanup():
-    import atexit, signal
-    atexit.register(_drop_claimed_outputs)
-    try:   # terminate() / scancel would otherwise skip atexit and leak the claim file
+def _segmentation_thread(*args, **kwargs):
+    """Run in a multiprocessing child, which exits without atexit handlers: the cleanup is a
+    finally, and SIGTERM (scancel, terminate()) is turned into SystemExit so that it runs."""
+    import signal
+    try:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     except (ValueError, OSError):
         pass
+    try:
+        sys.stdout.reconfigure(line_buffering=True)   # progress shows up live under sbatch
+    except (AttributeError, ValueError):
+        pass
+    try:
+        _segment_tomograms(*args, **kwargs)
+    finally:
+        _drop_claimed_outputs()
 
 
-def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_augmentation=1, overwrite=False, model_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=4, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format=DEFAULT_SEGMENTATION_FORMAT):
+def _segment_tomograms(model_path, data_paths, output_dir, gpu_id, test_time_augmentation=1, overwrite=False, model_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=4, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format=DEFAULT_SEGMENTATION_FORMAT):
     from Ais.core.keras_compat import KERAS_3, with_free_input
-
-    _install_claim_cleanup()
 
     if isinstance(gpu_id, int):
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
@@ -427,9 +434,10 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
     # submitter thread: enqueues preproc futures; bounded queue limits memory
     preproc_q = _queue.Queue(maxsize=n_workers)
 
+    out_paths = [os.path.join(output_dir, os.path.basename(os.path.splitext(p)[0]) + "__" + se_model.title + volume_ext(output_format)) for p in data_paths]
+
     def _submit_preproc():
-        for j, p in enumerate(data_paths):
-            out_path = os.path.join(output_dir, os.path.basename(os.path.splitext(p)[0]) + "__" + se_model.title + volume_ext(output_format))
+        for j, (p, out_path) in enumerate(zip(data_paths, out_paths)):
             if os.path.exists(out_path) and not overwrite:   # cheap pre-filter; the inference loop
                 preproc_q.put(('skip', j, p, out_path, None))   # checks again just before it starts
             else:
@@ -511,6 +519,9 @@ def _segmentation_thread(model_path, data_paths, output_dir, gpu_id, test_time_a
         if not fut.result():
             failures += 1
     executor.shutdown(wait=False)
+    unfinished = [o for o in out_paths if os.path.exists(o) and _is_placeholder(o)]
+    if unfinished:
+        print('\033[93m' + f"GPU {gpu_id}: {len(unfinished)} tomogram(s) are claimed but not segmented - another job is still working on them, or a cancelled job left the claim (delete it to redo):\n  " + "\n  ".join(os.path.basename(o) for o in unfinished) + '\033[0m')
     if failures:
         print(f"GPU {gpu_id}: {failures} tomogram(s) failed; their outputs were removed so a rerun will retry them.")
         sys.exit(1)

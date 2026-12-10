@@ -94,7 +94,7 @@ def volume_nbytes(path):
 def encode_segmentation(seg, output_format=DEFAULT_SEGMENTATION_FORMAT):
     """Turn a segmentation (float, 0.0 - 1.0) into the array that is written."""
     if segmentation_format(output_format).endswith('8'):
-        return (seg * 127).astype(np.int8)
+        return np.clip(np.rint(seg * 127), 0, 127).astype(np.int8)
     return seg.astype(np.float32)
 
 
