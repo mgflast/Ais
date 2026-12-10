@@ -2,7 +2,7 @@
 
 ## Installing Ais
 
-Ais works on Windows and Linux systems, but not on macOS. To ensure Ais's requirements do not clash with other packages, we recommend creating a separate environment to install Ais in. Using anaconda prompt, for example, run:
+Ais works on Windows, Linux and macOS (see [macOS](#macos-apple-silicon) below). To ensure Ais's requirements do not clash with other packages, we recommend creating a separate environment to install Ais in. Using anaconda prompt, for example, run:
 
 ```
 conda create --name ais
@@ -42,3 +42,20 @@ When running Ais from within an IDE some paths may need to be manually specified
 ```
 LIBRARY_PATH=C:\Program Files\zlib123dllx64\dll_x64
 ```
+
+## macOS (Apple Silicon)
+
+Using Ais on macOS requires an Apple Silicon mac (M1 or later) running macOS 12 or later, and Python 3.9 to 3.11 (TensorFlow has no macOS wheels for Python 3.12 or later). Metal GPU packages (`tensorflow-macos`, `tensorflow-metal`) are installed automatically.
+
+To check that TensorFlow sees the GPU:
+
+```sh
+python -c "import tensorflow as tf; print(tf.config.list_physical_devices())"
+```
+
+### Differences on macOS
+
+- `ais segment -gpu` is optional, as the single Metal GPU is used.
+- `--xla` is ignored with a warning. `ais train` skips `MirroredStrategy`, so multi-GPU options have no effect.
+- `OPTION` + `left mouse button` can be used in place of the middle mouse button, which most Macs lack.
+- Image filters and the 3D overlay ray trace run as fragment shaders, as macOS OpenGL stops at version 4.1. Results are intended to match the compute-shader versions used on Windows and Linux, but images may not be pixel-identical.

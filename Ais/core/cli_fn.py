@@ -4,6 +4,7 @@ from collections import Counter
 from Ais.core.volumes import (ZARR_EXT, segmentation_format, DEFAULT_SEGMENTATION_FORMAT, volume_ext, is_volume,
                               glob_volumes, one_per_stem, find_volume, remove_volume, encode_segmentation)
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'  # suppress TF C++ INFO and WARNING before import
+from Ais.core.platform import multi_gpu_supported, xla_supported
 from Ais.core.se_frame import SEFrame
 from Ais.core.se_model import SEModel
 from Ais.core.segmentation_editor import QueuedExport
@@ -380,6 +381,8 @@ def _segmentation_thread(*args, **kwargs):
 
 def _segment_tomograms(model_path, data_paths, output_dir, gpu_id, test_time_augmentation=1, overwrite=False, model_apix=None, postprocessing_sigma=(0, 0, 0), batch_size=16, n_workers=4, center=100.0, tile_size=None, overlap=None, data_apix=None, z_stride=None, xla=False, output_format=DEFAULT_SEGMENTATION_FORMAT):
     from Ais.core.keras_compat import KERAS_3, with_free_input
+
+    xla = xla_supported(xla)
 
     if isinstance(gpu_id, int):
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
@@ -801,7 +804,7 @@ def train_model(training_data, output_directory, architecture=None, epochs=50, b
     # (in _train, around build/compile/fit), not here. Wrapping the thread-spawning train()
     # call did nothing for the off-thread fit, and on the -m path clear_session() ran inside
     # the scope and emptied TF's strategy stack -> IndexError on scope exit.
-    strategy = tf.distribute.MirroredStrategy() if parallel else None
+    strategy = tf.distribute.MirroredStrategy() if parallel and multi_gpu_supported() else None
     model.train(rate=rate, external_callbacks=[checkpoint_callback], extra_augmentations=extra_augmentations, strategy=strategy, xla=xla, cache=cache)
 
     while model.background_process_train.progress < 1.0:

@@ -50,7 +50,7 @@ Add a new feature, name it `membrane` and assign it a colour, then click save an
 <p style="text-align: center; font-style: italic; color: var(--md-default-fg-color--light); margin-top: 0.5em;">Setting up a membrane feature in the feature library.</p>
 
 ## 3. Drawing some membrane training data
-We will just annotate a couple of boxes, then use those to train a small model. Select the membrane panel to activate it. By holding `shift`, the cursor goes into `box` mode. Wherever you place a box is what data gets sent to the models. Place a box, and annotate membranes within it. Draw with `left mouse button`, erase with `right mouse button`. You can change the size of the brush with `ctrl` + scrolling the mouse wheel, or by holding `ctrl` and the middle mouse button and moving the cursor left and right.
+We will just annotate a couple of boxes, then use those to train a small model. Select the membrane panel to activate it. By holding `shift`, the cursor goes into `box` mode. Wherever you place a box is what data gets sent to the models. Place a box, and annotate membranes within it. Draw with `left mouse button`, erase with `right mouse button`. You can change the size of the brush with `ctrl` + scrolling the mouse wheel, or by holding `ctrl` and the middle mouse button and moving the cursor left and right. On a Mac without a middle button, hold `option` and `left mouse button` instead of the middle mouse button.
 
 Besides annotating a bit of membrane, it also helps to include examples of what is _not_ membrane. For the same membrane annotation, place some more boxes in areas that do not contain membranes.
 

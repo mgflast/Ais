@@ -1,5 +1,6 @@
 import Ais.core.config as cfg
 from Ais.core.volumes import segmentation_format
+from Ais.core.platform import IS_MACOS
 import argparse
 import time
 import os, sys
@@ -12,12 +13,15 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
 directory = os.path.join(os.path.dirname(__file__))
-directory = directory[:directory.rfind("\\")]
+directory = os.path.dirname(directory.rstrip("\\/"))
 sys.path.insert(0, os.path.abspath("../.."))
 sys.path.append(directory)
 cfg.root = os.path.join(os.path.dirname(__file__))
 
 def run_ais():
+    if IS_MACOS:   # name app before cocoa builds the dock tile and menu bar, otherwise they say python
+        from Foundation import NSBundle
+        NSBundle.mainBundle().infoDictionary()['CFBundleName'] = 'Ais'
     from Ais.core.window import Window
     from Ais.core.segmentation_editor import SegmentationEditor
     import Ais.core.settings as settings
@@ -54,7 +58,12 @@ def run_ais():
     segmentation_editor = SegmentationEditor(main_window, main_window_imgui_context, main_window_imgui_glfw_implementation)
     segmentation_editor.force_not_embedded()
     cfg.segmentation_editor = segmentation_editor
-    main_window.set_icon(segmentation_editor.ICON)
+    if IS_MACOS:   # glfw cannot set a window icon on macOS, so set dock icon through cocoa
+        from AppKit import NSApplication, NSImage
+        dock_icon = NSImage.alloc().initWithContentsOfFile_(os.path.join(cfg.root, "icons", "ais_boot_sprite.png"))
+        NSApplication.sharedApplication().setApplicationIconImage_(dock_icon)
+    else:
+        main_window.set_icon(segmentation_editor.ICON)
 
 
     while not glfw.window_should_close(main_window.glfw_window):
@@ -71,7 +80,7 @@ def main():
     segment_parser.add_argument('-m', '--model_path', required=True, type=str, help="Path to the model file")
     segment_parser.add_argument('-d', '--data', required=True, type=str, nargs='+', help="One or more directories, file paths, or glob patterns for .mrc files, or a Pom subset .txt (one tomogram path per line). Examples: '/data/volumes', 'volumes/035*.mrc volumes/036*.mrc', explicit files 'volumes/035_001.mrc volumes/035_002.mrc', or 'pom/subsets/good.txt'.")
     segment_parser.add_argument('-ou', '--output_directory', required=True, type=str, help="Directory to save the output")
-    segment_parser.add_argument('-gpu', '--gpus', required=True, type=str, help="Comma-separated list of GPU IDs to use (e.g., 0,1,3,4)")
+    segment_parser.add_argument('-gpu', '--gpus', required=not IS_MACOS, default=0, type=str, help="Comma-separated list of GPU IDs to use (e.g., 0,1,3,4)")        # default value ignored if required (i.e. Linux/Windows), only applies if optional (i.e. macOS)
     segment_parser.add_argument('-tta', '--test-time-augmentation', required=False, type=int, default=1, help="Integer between 1 and 8. If 1, no test time augmentation applied. If 2 - 8, differently oriented copies of the input tomogram are also segmented and the results averaged; orientations are [0, 90, 180, 270, 0*, 90*, 180*, 270*] (*=horizontal flip); e.g., when -tta 4, four samples of each tomogram are segmented, sampled with 0, 90, 180, and 270 deg. rotations relative to the original.")
     #segment_parser.add_argument('-p', '--parallel', required=False, type=int, default=1, help="Integer 1 (default) or 0: whether to launch multiple parallel processes using one GPU each, or a single process using all GPUs.")
     segment_parser.add_argument('-overwrite', '--overwrite', required=False, type=int, default=0, help="If set to 1, tomograms for which a corresponding segmentation in the output_directory already exists are overwritten (default 0).")

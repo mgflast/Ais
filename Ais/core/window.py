@@ -1,4 +1,5 @@
 import glfw
+from Ais.core.platform import IS_MACOS
 
 from OpenGL.GL import (
     glBlendFunc, glEnable, glClearColor, glClear, glViewport,
@@ -105,8 +106,12 @@ class Window:
     def bring_to_front(self):
         glfw.focus_window(self.glfw_window)
 
+    def framebuffer_size(self):
+        # framebuffer size in pixels (on macOS Retina, 2x (width, height))
+        return glfw.get_framebuffer_size(self.glfw_window)
+
     def set_full_viewport(self):
-        glViewport(0, 0, self.width, self.height)
+        glViewport(0, 0, *self.framebuffer_size())
 
     def end_frame(self):
         glfw.swap_buffers(self.glfw_window)
@@ -114,7 +119,7 @@ class Window:
     def size_changed_callback(self, window, width, height):
         self.width = max([width, 1])
         self.height = max([height, 1])
-        glViewport(0, 0, self.width, self.height)
+        self.set_full_viewport()
         self.window_size_changed = True
 
     def scroll_callback(self, _, dx, dy):
@@ -139,6 +144,13 @@ class Window:
         self.dropped_files = paths
 
     def get_mouse_button(self, button):
+        # no middle button on most mac mice/trackpads so use option + left-drag instead
+        if IS_MACOS and button in (glfw.MOUSE_BUTTON_LEFT, glfw.MOUSE_BUTTON_MIDDLE):
+            alt = glfw.get_key(self.glfw_window, glfw.KEY_LEFT_ALT) == glfw.PRESS or glfw.get_key(self.glfw_window, glfw.KEY_RIGHT_ALT) == glfw.PRESS
+            left = glfw.get_mouse_button(self.glfw_window, glfw.MOUSE_BUTTON_LEFT) == glfw.PRESS
+            if button == glfw.MOUSE_BUTTON_LEFT:
+                return left and not alt
+            return (left and alt) or glfw.get_mouse_button(self.glfw_window, glfw.MOUSE_BUTTON_MIDDLE) == glfw.PRESS
         return glfw.get_mouse_button(self.glfw_window, button)
 
     def get_key_event(self, key, action=glfw.PRESS, mods=0, pop_event=True):

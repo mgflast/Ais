@@ -91,7 +91,7 @@ See [Model-assisted annotation](../features/model_assisted_annotation.md) for mo
 | Erase | right mouse button |
 | Place box | `SHIFT` + left mouse button |
 | Remove box | `SHIFT` + right mouse button |
-| Change brush size | hold `CTRL` + scroll |
+| Change brush size | hold `CTRL` + scroll, or `CTRL` + middle mouse button + drag left/right |
 | Toggle active-contouring brush | `F` |
 | Move view | middle mouse button + drag |
 | Zoom view | scroll + hold `SHIFT` |

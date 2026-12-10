@@ -4172,6 +4172,11 @@ class Renderer:
         self.border_shader = Shader(os.path.join(cfg.root, "shaders", "se_border_shader.glsl"))
         self.kernel_filter = Shader(os.path.join(cfg.root, "shaders", "se_compute_kernel_filter.glsl"))
         self.mix_filtered = Shader(os.path.join(cfg.root, "shaders", "se_compute_mix.glsl"))
+        # run fragment-shader passes for image filters if no compute shaders available (i.e. GL < 4.3 as on macOS)
+        self.use_compute = self.kernel_filter.available and self.mix_filtered.available
+        if not self.use_compute:
+            self.fragment_kernel_filter = Shader(os.path.join(cfg.root, "shaders", "se_fragment_kernel_filter.glsl"))
+            self.fragment_mix = Shader(os.path.join(cfg.root, "shaders", "se_fragment_mix.glsl"))
         self.line_shader = Shader(os.path.join(cfg.root, "shaders", "ce_line_shader.glsl"))
         self.icon_shader = Shader(os.path.join(cfg.root, "shaders", "se_icon_shader.glsl"))
         self.surface_model_shader = Shader(os.path.join(cfg.root, "shaders", "se_surface_model_shader.glsl"))
@@ -4195,6 +4200,10 @@ class Renderer:
         self.fbo3 = FrameBuffer(100, 100)
         self.ray_trace_fbo_a = FrameBuffer(100, 100)
         self.ray_trace_fbo_b = FrameBuffer(100, 100)
+        if not self.ray_trace_shader.available:
+            # trace rays in fragment shader into fbo_c then copy to fbo_a when no compute shaders available (i.e. on macOS)
+            self.fragment_ray_trace = Shader(os.path.join(cfg.root, "shaders", "se_fragment_ray_trace.glsl"))
+            self.ray_trace_fbo_c = FrameBuffer(100, 100)
         self.img_fbo = FrameBuffer()
         self.img_fbo_size = [0.0, 0.0]
         self.ndc_screen_va = VertexArray(attribute_format="xy")
@@ -4224,6 +4233,49 @@ class Renderer:
             self.edge_shader = Shader(os.path.join(cfg.root, "shaders", "se_depth_edge_detect.glsl"))
         finally:
             pass
+
+    def _draw_screen_quad(self, target):
+        # full-screen quad into target (a FrameBuffer), blending and depth off so values are written as is
+        target.bind()
+        self.ndc_screen_va.bind()
+        glDrawElements(GL_TRIANGLES, self.ndc_screen_va.indexBuffer.getCount(), GL_UNSIGNED_SHORT, None)
+        self.ndc_screen_va.unbind()
+        target.unbind()
+
+    def _apply_filter_fragment(self, fltr):
+        # fragment-shader equivalent of the compute filter + mix passes: fbo1 -> fbo2 (horizontal) -> fbo3 (vertical), then mix(fbo1, fbo3) -> fbo2, copied back to fbo1
+        blend, depth = glIsEnabled(GL_BLEND), glIsEnabled(GL_DEPTH_TEST)
+        glDisable(GL_BLEND)
+        glDisable(GL_DEPTH_TEST)
+
+        self.fragment_kernel_filter.bind()
+        self.fragment_kernel_filter.uniform1i("src", 0)
+        for source, target, horizontal in ((self.fbo1, self.fbo2, True), (self.fbo2, self.fbo3, False)):
+            self.fragment_kernel_filter.uniform1fv("weights", fltr.kernel(horizontal))
+            self.fragment_kernel_filter.uniform1i("direction", 0 if horizontal else 1)
+            source.texture.bind(0)
+            self._draw_screen_quad(target)
+        self.fragment_kernel_filter.unbind()
+
+        self.fragment_mix.bind()
+        self.fragment_mix.uniform1i("original", 0)
+        self.fragment_mix.uniform1i("filtered", 1)
+        self.fragment_mix.uniform1f("strength", fltr.strength)
+        self.fbo1.texture.bind(0)
+        self.fbo3.texture.bind(1)
+        self._draw_screen_quad(self.fbo2)
+        self.fragment_mix.unbind()
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, self.fbo2.framebufferObject)
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self.fbo1.framebufferObject)
+        glBlitFramebuffer(0, 0, self.fbo1.width, self.fbo1.height, 0, 0, self.fbo1.width, self.fbo1.height, GL_COLOR_BUFFER_BIT, GL_NEAREST)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glActiveTexture(GL_TEXTURE0)
+
+        if blend:
+            glEnable(GL_BLEND)
+        if depth:
+            glEnable(GL_DEPTH_TEST)
 
     def render_filtered_frame(self, se_frame, camera, window, filters, camera3d=None, emphasize_roi=False):
         se_frame.update_model_matrix()
@@ -4264,10 +4316,12 @@ class Renderer:
 
         # filter framebuffer - but only if the SegmentationEditor says that the image needs updating!
         if SegmentationEditor.FRAME_TEXTURE_REQUIRES_UPDATE:
-            self.kernel_filter.bind()
             compute_size = (int(np.ceil(se_frame.width / 16)), int(np.ceil(se_frame.height / 16)), 1)
             for fltr in filters:
                 if not fltr.enabled:
+                    continue
+                if not self.use_compute:
+                    self._apply_filter_fragment(fltr)
                     continue
                 self.kernel_filter.bind()
 
@@ -4555,12 +4609,15 @@ class Renderer:
     def ray_trace_overlay(self, window_size, se_frame, camera, box_va):
         if se_frame.overlay is None:
             return
+        viewport = tuple(glGetIntegerv(GL_VIEWPORT))   # restored after each framebuffer pass (window_size is in screen points, not pixels, on HiDPI)
 
         # 1 - Rendering a depth mask to find where to START sampling rays.
         if self.ray_trace_fbo_size != window_size:
             self.ray_trace_fbo_size = window_size
             self.ray_trace_fbo_a.set_size(window_size[0], window_size[1])
             self.ray_trace_fbo_b.set_size(window_size[0], window_size[1])
+            if not self.ray_trace_shader.available:
+                self.ray_trace_fbo_c.set_size(window_size[0], window_size[1])
 
         self.ray_trace_fbo_a.bind()
         glClearDepth(1.0)
@@ -4577,7 +4634,7 @@ class Renderer:
         glDrawElements(GL_TRIANGLES, box_va.indexBuffer.getCount(), GL_UNSIGNED_SHORT, None)
         box_va.unbind()
         self.depth_mask_shader.unbind()
-        self.ray_trace_fbo_a.unbind((0, 0, window_size[0], window_size[1]))
+        self.ray_trace_fbo_a.unbind(viewport)
 
         # - Rendering a depth mask to find where to STOP sampling rays
         self.ray_trace_fbo_b.bind()
@@ -4603,31 +4660,55 @@ class Renderer:
             glDrawElements(GL_TRIANGLES, se_frame.quad_va.indexBuffer.getCount(), GL_UNSIGNED_SHORT, None)
             se_frame.quad_va.unbind()
         self.depth_mask_shader.unbind()
-        self.ray_trace_fbo_b.unbind((0, 0, window_size[0], window_size[1]))
+        self.ray_trace_fbo_b.unbind(viewport)
 
         glDepthFunc(GL_LESS)
         glClearDepth(1.0)
         # 2 - ray tracing
-        self.ray_trace_shader.bind()
-        self.ray_trace_shader.uniformmat4("ipMat", camera.ipmat)
-        self.ray_trace_shader.uniformmat4("ivMat", camera.ivmat)
-        self.ray_trace_shader.uniformmat4("pMat", camera.pmat)
-        self.ray_trace_shader.uniform1f("near", camera.clip_near)
-        self.ray_trace_shader.uniform1f("far", camera.clip_far)
-        self.ray_trace_shader.uniform2f("viewportSize", window_size)
-        self.ray_trace_shader.uniform1f("zLim", se_frame.n_slices * se_frame.pixel_size / 2.0)
-        self.ray_trace_shader.uniform1f("pixelSize", se_frame.pixel_size)
-        self.ray_trace_shader.uniform2f("imgSize", [se_frame.overlay.size[1], se_frame.overlay.size[0]])
-        self.ray_trace_shader.uniform1i("style", SegmentationEditor.BLEND_MODES_3D[SegmentationEditor.BLEND_MODES_LIST_3D[SegmentationEditor.OVERLAY_BLEND_MODE_3D]][3])
-        self.ray_trace_shader.uniform1f("intensity", SegmentationEditor.OVERLAY_INTENSITY)
+        compute = self.ray_trace_shader.available
+        shader = self.ray_trace_shader if compute else self.fragment_ray_trace
+        shader.bind()
+        shader.uniformmat4("ipMat", camera.ipmat)
+        shader.uniformmat4("ivMat", camera.ivmat)
+        shader.uniformmat4("pMat", camera.pmat)
+        shader.uniform1f("near", camera.clip_near)
+        shader.uniform1f("far", camera.clip_far)
+        shader.uniform2f("viewportSize", window_size)
+        shader.uniform1f("zLim", se_frame.n_slices * se_frame.pixel_size / 2.0)
+        shader.uniform1f("pixelSize", se_frame.pixel_size)
+        shader.uniform2f("imgSize", [se_frame.overlay.size[1], se_frame.overlay.size[0]])
+        shader.uniform1i("style", SegmentationEditor.BLEND_MODES_3D[SegmentationEditor.BLEND_MODES_LIST_3D[SegmentationEditor.OVERLAY_BLEND_MODE_3D]][3])
+        shader.uniform1f("intensity", SegmentationEditor.OVERLAY_INTENSITY)
         se_frame.overlay.texture.bind(0)  # overlay image, to read from
         glActiveTexture(GL_TEXTURE0 + 1)  # depth buffer, to read from
         glBindTexture(GL_TEXTURE_2D, self.ray_trace_fbo_a.depth_texture_renderer_id)
         glActiveTexture(GL_TEXTURE0 + 2)
         glBindTexture(GL_TEXTURE_2D, self.ray_trace_fbo_b.depth_texture_renderer_id)
-        self.ray_trace_fbo_a.texture.bind_image_slot(3, 1)  # fbo texture, to write to
-        glDispatchCompute(int(window_size[0] // 16) + 1, int(window_size[1] // 16) + 1, 1)
-        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+        if compute:
+            self.ray_trace_fbo_a.texture.bind_image_slot(3, 1)  # fbo texture, to write to
+            glDispatchCompute(int(window_size[0] // 16) + 1, int(window_size[1] // 16) + 1, 1)
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT)
+        else:
+            shader.uniform1i("overlay", 0)
+            shader.uniform1i("depth_start", 1)
+            shader.uniform1i("depth_stop", 2)
+            blend, depth = glIsEnabled(GL_BLEND), glIsEnabled(GL_DEPTH_TEST)
+            glDisable(GL_BLEND)
+            glDisable(GL_DEPTH_TEST)
+            self.ray_trace_fbo_c.bind()
+            self.ndc_screen_va.bind()
+            glDrawElements(GL_TRIANGLES, self.ndc_screen_va.indexBuffer.getCount(), GL_UNSIGNED_SHORT, None)
+            self.ndc_screen_va.unbind()
+            shader.unbind()
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, self.ray_trace_fbo_c.framebufferObject)
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self.ray_trace_fbo_a.framebufferObject)
+            glBlitFramebuffer(0, 0, window_size[0], window_size[1], 0, 0, window_size[0], window_size[1], GL_COLOR_BUFFER_BIT, GL_NEAREST)
+            self.ray_trace_fbo_c.unbind(viewport)
+            if blend:
+                glEnable(GL_BLEND)
+            if depth:
+                glEnable(GL_DEPTH_TEST)
+            glActiveTexture(GL_TEXTURE0)
         SegmentationEditor.VIEW_REQUIRES_UPDATE = False
 
     def render_overlay_3d(self, alpha, intensity):

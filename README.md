@@ -15,7 +15,7 @@ A timelapse video of the full workflow, from reconstructed tomograms to segmente
 Contact: mlast@mrc-lmb.cam.ac.uk
 
 ### Installation ###
-Ais works on Windows and Linux machines but not on MacOS. Install as follows: 
+Ais works on Windows, Linux and macOS. Install as follows: 
 ```
 conda create --name ais
 conda activate ais
@@ -48,6 +48,9 @@ protobuf 3.20.0<br/>
 Tensorflow 2.16 and later come with Keras 3. Ais saves models in the Keras 2 format there too, so a model trained with any supported tensorflow loads in every Ais version, including 1.2.40 and earlier. The exception is a custom architecture with layers or settings outside those of the built-in architectures: it is saved in the Keras 3 format, with a warning, and needs `ais convert model.scnm [converted.scnm]` in an environment with Keras 2 (tensorflow 2.15 or older, or a newer tensorflow with the matching tf-keras installed, e.g. `pip install "tf-keras==2.21.*"`, and the environment variable `TF_USE_LEGACY_KERAS=1`) before an older Ais can read it.
 
 The software will work without CUDA, but only on the CPU. This is much slower but still reasonably interactive if the tomograms aren't too big (in XY). We do recommend installing CUDA and cuDNN in order for tensorflow to be able to use the GPU. See: https://docs.nvidia.com/deeplearning/cudnn/install-guide/index.html for help installing CUDA and cuDNN. 
+
+#### macOS (Apple Silicon) ####
+Ais works on Apple Silicon macs (M1 or later) running macOS 12 or later. Due to TensorFlow wheel availability, only Python versions 3.9 to 3.11 are supported on macOS. CUDA/cuDNN/zlib installation steps do not apply, as Metal GPU packages are installed automatically. See the [installation page](https://mgflast.github.io/Ais/installation/) for further information.
 
 ## Features ##
 ### Annotate any number of features ###

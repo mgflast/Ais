@@ -56,7 +56,7 @@ ais train -t <training_data...> -ou <output_directory> -gpu <gpu_ids> -a <archit
 | --- | --- |
 | `-t`, `--training_data` | Path(s) to the `.scnt` file(s), or to the directory of an unpacked `.scnt` (read in place, not copied). Several may be given (`-t a.scnt b.scnt`); their samples are pooled. All must share the same box size and depth. |
 | `-ou`, `--output_directory` | Directory to save the model in. Default: current directory. |
-| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,2,3`. Default `0`. |
+| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,2,3`. Default `0`. On macOS this option is not requred and has no effect (no multi-GPU training). |
 | `-a`, `--model_architecture` | Which architecture to train — its index or its title, e.g. `10` or `'VGGNet M'`. Run `ais train -models` to print a list of available architectures. |
 | `-name`, `--model_name` | Model name. Saved as `output_directory/{name}.scnm`. |
 | `-e`, `--epochs` | Number of epochs. Default 50. |
@@ -66,7 +66,7 @@ ais train -t <training_data...> -ou <output_directory> -gpu <gpu_ids> -a <archit
 | `-m`, `--model_path` | Continue training from a saved `.scnm`. Overrides `-a`, because the saved weights only work for the architecture they represent. |
 | `--filament` | Filament diameter (px). If set, training labels are rewritten as soft tubes of this diameter centred on the skeleton of the annotation — only the drawn centerline matters then, not the drawn width. |
 | `-augment` | Add extra augmentations (see the note below). |
-| `--xla` | Compile the network with XLA (Linux). Can speed up training, but Ais is tested without it. |
+| `--xla` | Compile the network with XLA (Linux). Can speed up training, but Ais is tested without it. Ignored with a warning on macOS. |
 | `-models`, `--model_architectures` | List the available architectures and their `-a` indices, then exit. |
 
 !!! note "`-augment`"
@@ -120,7 +120,7 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | `-m`, `--model_path` | Path to the model file (`.scnm`). **Required.** |
 | `-d`, `--data` | One or more directories, files, or glob patterns for `.mrc` files, e.g. `/data/volumes`, `volumes/035*.mrc volumes/036*.mrc`. **Required.** |
 | `-ou`, `--output_directory` | Directory to save the output. **Required.** |
-| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,3,4`. **Required.** |
+| `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,3,4`. **Required on Linux/Windows.** |
 | `-tta`, `--test-time-augmentation` | Integer 1–8. If 1 (default), no test-time augmentation. If 2–8, differently oriented copies of the input are segmented and averaged (`[0, 90, 180, 270, 0*, 90*, 180*, 270*]`, `*` =  flip in X). |
 | `-overwrite` | If `1`, tomograms that already have a segmentation in the output directory are re-segmented. Default `0`: they are skipped. See [Running on multiple nodes](#running-on-multiple-nodes). |
 | `-apix`, `--processing_apix` | Process at this pixel size (Å/px) instead of the model's trained scale. |
@@ -131,7 +131,7 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | `--tile` | XY tile size (px) for 3D models. Default 512, rounded down to a multiple of 32; `-1` disables tiling. Ignored by 2D and 2.5D models. |
 | `--overlap` | Overlap (px) discarded at each side of an XY tile for 3D models. Default 64; raise it if tile seams are visible. |
 | `--stride` | Z stride (slices) between consecutive slabs for 3D models. Default: half the model depth. Each slab contributes its central `stride` slices, so a smaller stride means every output slice is predicted with more Z context on either side (stride 8 at depth 24: the middle 8 slices, with 8 slices of context above and below), at proportionally higher cost: stride 1 is depth/2 times slower than the default. Capped at the model depth and at the Z range the model was trained on. Ignored by 2D and 2.5D models. |
-| `--xla` | Compile the network with XLA (Linux). Can speed up inference, but Ais is tested without it. |
+| `--xla` | Compile the network with XLA (Linux). Can speed up inference, but Ais is tested without it. Ignored with a warning on macOS. |
 | `--format` | How the segmented volumes are stored: `mrc8` (default), `mrc32`, `zarr8` or `zarr32`. See [Output format](#output-format). |
 
 ### Output format

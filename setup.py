@@ -28,7 +28,10 @@ setup(
     include_package_data=False,  # weirdly, the above filetypes _are_ included when this parameter is set to False.
     install_requires=[
         "imgui>=2.0.0",
-        "tensorflow>=2.8.2,!=2.9.0",
+        "tensorflow>=2.8.2,!=2.9.0; sys_platform != 'darwin'",
+        "tensorflow-macos==2.15.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+        "tensorflow-metal==1.1.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+        "protobuf>=3.19.0,<=3.20.3; sys_platform == 'darwin'",
         "glfw>=2.5.5",
         "PyOpenGL>=3.1.6",
         "numpy>=1.23.2,<2.0",
@@ -42,7 +45,8 @@ setup(
         "scikit-image",
         "matplotlib",
         "starfile",
-        "tqdm"
+        "tqdm",
+        "pyobjc-framework-Cocoa; sys_platform == 'darwin'"
     ]
 )
 
