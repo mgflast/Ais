@@ -1,9 +1,10 @@
-"""Volume files on disk: .mrc files and .zarr stores (directories), both read through zarrfile.
+"""Volume files on disk: .mrc files and .zarr stores, both read through zarrfile. A .zarr store is a
+single zip file, or a directory when the environment variable ZARRFILE_STORE is 'dir'.
 
 Segmentations hold, per voxel, the network's confidence (0.0 - 1.0), stored as:
   'mrc8'    .mrc, int8 values 0-127 (MRC mode 0; signed, so 0-255 would not fit). The default.
   'mrc32'   .mrc, float32 values 0.0-1.0.
-  'zarr8'   .zarr store (OME-Zarr directory), int8 values 0-127.
+  'zarr8'   .zarr store (OME-Zarr), int8 values 0-127.
   'zarr32'  .zarr store, float32 values 0.0-1.0.
 Readers tell them apart by the data type: int8 is 0-127, float is 0-1, any other integer type
 (uint16 written by Ais up to 1.2.43, uint8, int16) is 0-255.

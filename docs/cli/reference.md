@@ -140,8 +140,8 @@ ais segment -m <model_path> -d <data...> -ou <output_directory> -gpu <gpu_ids> [
 | --- | --- | --- | --- |
 | `mrc8` (default) | `.mrc` (mode 0) | 0–127 | 1 |
 | `mrc32` | `.mrc` (mode 2) | 0.0–1.0 | 4 |
-| `zarr8` | `.zarr` (a directory, OME-Zarr) | 0–127 | 1 before compression |
-| `zarr32` | `.zarr` (a directory, OME-Zarr) | 0.0–1.0 | 4 before compression |
+| `zarr8` | `.zarr` (OME-Zarr) | 0–127 | 1 before compression |
+| `zarr32` | `.zarr` (OME-Zarr) | 0.0–1.0 | 4 before compression |
 
 `ais pick`, easymode and Pom read all four, and the 16-bit volumes (0–255) that Ais wrote up to version 1.2.43. `ais pick`'s `-threshold` stays on the 0–255 scale whatever the file holds. Programs that use the values directly (ChimeraX, napari, your own scripts) see the range in the table.
 

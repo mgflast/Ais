@@ -131,7 +131,7 @@ class SEFrame:
         if requested_slice == self.current_slice and not reset:
             return
         else:
-            if not self.includes_map and not os.path.isfile(self.path):
+            if not self.includes_map and not os.path.exists(self.path):   # a .zarr store can be a directory
                 print(f"Parent .mrc file at {self.path} can no longer be found!")
                 return
             self.slice_changed = True

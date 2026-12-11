@@ -277,11 +277,11 @@ _claimed_outputs = set()    # claim files THIS process wrote and has not yet ove
 
 def _claim_output(path, overwrite=False):
     """Write the placeholder that marks a tomogram as taken. Without overwrite it is created
-    exclusively (O_EXCL for a .mrc file, mkdir for a .zarr store), so of two jobs that reach the
-    same tomogram at once only one gets it."""
+    exclusively (mkdir for a directory .zarr store, O_EXCL for a file: .mrc or a zip .zarr), so of
+    two jobs that reach the same tomogram at once only one gets it."""
     if not overwrite:
         try:
-            if path.endswith(ZARR_EXT):
+            if path.endswith(ZARR_EXT) and mrcfile.default_store() == 'dir':
                 os.mkdir(path)
             else:
                 open(path, 'xb').close()
@@ -295,9 +295,10 @@ def _claim_output(path, overwrite=False):
 
 
 def _is_placeholder(path):
-    """A claim file, not a segmentation. A .mrc by its size; a .zarr store by its shape (a store
-    whose header cannot be read yet is an unfinished claim)."""
-    if os.path.isdir(path):
+    """A claim file, not a segmentation. A .mrc by its size; a .zarr store (zip or directory) by its
+    shape, as an empty but real segmentation can be tiny (a store whose header cannot be read yet
+    is an unfinished claim)."""
+    if path.endswith(ZARR_EXT) or os.path.isdir(path):
         try:
             with mrcfile.open(path, header_only=True) as m:
                 return (int(m.header.nz), int(m.header.ny), int(m.header.nx)) == _PLACEHOLDER_SHAPE

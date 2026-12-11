@@ -36,7 +36,7 @@ setup(
         "PyOpenGL>=3.1.6",
         "numpy>=1.23.2,<2.0",
         "mrcfile>=1.4.3",
-        "zarrfile>=0.2.1",
+        "zarrfile>=0.3.0",
         "Pillow>=9.2.0",
         "scipy>=1.11.0",
         "tifffile>=2022.8.12",
