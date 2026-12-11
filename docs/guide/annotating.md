@@ -25,6 +25,8 @@ A second important thing: the shape in which you annotate is the shape the netwo
 
     When you export training data you can choose which annotated features to use as positives and which as negatives.
 
+    In a box of a negative feature, only what you painted is used as background; the rest of the box is ignored, because it may contain the positive feature (a membrane-bound ribosome in a `Ribosome` box, when membrane is the positive). A negative box with nothing painted in it is considered all-background. **Note that these are two slightly different behaviours: whether a negative box contains any painting decides whether its unpainted area is ignored or used as background.**
+
     In practice, though, **you can ignore this distinction if you want.** If you are annotating ribosomes and you place a box in a region that happens to contain none — and you correctly leave it un-annotated — that box is a perfectly valid training example either way. An empty box teaches the network what background looks like regardless of whether it is formally treated as "positive" or "negative".
 
     Where the distinction *is* convenient is for shared counterexamples. Suppose you want models for membranes, ribosomes, and microtubules. You can annotate a fourth thing called something like `Junk`, and use it only to place boxes over bad image regions — contamination, void, carbon film. Those boxes then serve as counterexamples to all three real models at once, so you don't have to place empty boxes separately for each.

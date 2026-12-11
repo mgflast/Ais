@@ -175,6 +175,21 @@ def extract_label_slab(feature, z, y, x, box_size, box_depth, n_slices):
     return slab
 
 
+def negative_label(patch, margin_per_side=0):
+    """Label for a box of a feature used as a negative: what was painted is background (0) and the
+    rest ignore (2), as an unpainted area can hold the positive feature (a membrane-bound
+    ribosome in a ribosome box, with membrane as the positive). A box with nothing painted inside
+    the annotated area is all background (None)."""
+    if patch is None:
+        return None
+    patch = np.asarray(patch)
+    m = int(margin_per_side)
+    inner = patch[..., m:patch.shape[-2] - m, m:patch.shape[-1] - m] if m > 0 else patch
+    if not inner.any():
+        return None
+    return np.where(patch > 0, 0.0, 2.0).astype(np.float32)
+
+
 def _mask_label(label, validity, margin_per_side):
     """Ignore padded/out-of-image pixels and the unannotated margin; label is (H, W) or (D, H, W)."""
     label[..., validity == 0] = 2
@@ -312,7 +327,7 @@ def extract_box_task(task):
     # `ais extract` writes the label itself while scanning (so labels never queue up in RAM) and
     # sends no label_patch; the GUI export still passes one.
     if 'label_patch' in task:
-        patch = None if task['is_negative'] else task['label_patch']
+        patch = negative_label(task['label_patch'], task['margin_per_side']) if task['is_negative'] else task['label_patch']
         write_label(label_path, patch, validity, task['margin_per_side'], out_box_size, apix)
 
     return task['group'], task['hash'], task['source']

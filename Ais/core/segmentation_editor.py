@@ -3700,7 +3700,7 @@ class SegmentationEditor:
                     margin_per_side = max(0, (native_bs - ann_bs) // 2)
                     box_coordinates = [(z, b[0], b[1]) for z in f.boxes if f.boxes[z] for b in f.boxes[z]]
                     for z, x, y in box_coordinates:
-                        if not is_negative and z in f.slices and f.slices[z] is not None:
+                        if z in f.slices and f.slices[z] is not None:
                             label_patch = se_scnt.extract_label(f, z, y, x, native_bs)
                         else:
                             label_patch = None

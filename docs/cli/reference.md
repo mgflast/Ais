@@ -70,7 +70,7 @@ ais train -t <training_data...> -ou <output_directory> -gpu <gpu_ids> -a <archit
 | `-models`, `--model_architectures` | List the available architectures and their `-a` indices, then exit. |
 
 !!! note "`-augment`"
-    `-augment` adds scaling, contrast, brightness, noise, blurring, gamma, and negative-blending augmentations on top of the default orientation augmentations. They are off by default, and you don't need them — but it can help models achieve a little better generalisation. Scaling is ±10% (in XY), contrast jitter ±10%, brightness jitter an offset of ±0.1, added Gaussian noise has σ = 0.2, blurring is a Gaussian filter with σ between 0.1 and 1.1, and gamma ranges 0.8–1.2. Negative blending mixes a random negative training box into the image with a weight of up to 0.2, leaving the label unchanged; it is skipped when the training set has no negatives.
+    `-augment` adds scaling, contrast, brightness, noise, blurring, gamma, and negative-blending augmentations on top of the default orientation augmentations. They are off by default, and you don't need them — but it can help models achieve a little better generalisation. Scaling is ±10% (in XY), contrast jitter ±10%, brightness jitter an offset of ±0.1, added Gaussian noise has σ = 0.2, blurring is a Gaussian filter with σ between 0.1 and 1.1, and gamma ranges 0.8–1.2. Negative blending mixes a random negative training box into the image with a weight of up to 0.2; foreground stays foreground, and background becomes ignored where the negative box is ignored. It is skipped when the training set has no negatives.
 
 ### Examples
 

@@ -220,18 +220,20 @@ class SEModelDataLoader:
         return x, y
 
     def _augment_mixup(self, x, y):
-        """Blend a random negative training box into the image, as easymode does: the label is
-        left as it is, so the model sees the feature over foreign background texture. The
+        """Blend a random negative training box into the image, as easymode does, so the model
+        sees the feature over foreign background texture. Foreground stays foreground; background
+        becomes ignore where the negative is ignore, as it may hide foreground there. The
         negative goes through the same loading (flavour mixing, crop, normalization) as any
         sample. Skipped when the training set has no negatives."""
         if not self.idx_training_negative:
             return x, y
         index = self.idx_training_negative[np.random.randint(len(self.idx_training_negative))]
         xn, yn = self.get_sample(index, training=True)
-        xn, _ = self.preprocess(xn, yn)
-        if xn.shape != x.shape:
+        xn, yn = self.preprocess(xn, yn)
+        if xn.shape != x.shape or yn.shape != y.shape:
             return x, y
         w = np.float32(np.random.uniform(0.0, SEModelDataLoader.AUG_MIXUP_MAX_WEIGHT))
+        y = np.where((y == 0) & (yn == 2), np.asarray(2, dtype=y.dtype), y)
         return x * (1 - w) + xn * w, y
 
     def augment(self, x, y):
