@@ -11,6 +11,7 @@ from Ais.core.normalization import global_stats, NORM_GLOBAL_MAD
 import Ais.core.widgets as widgets
 from Ais.core.util import clamp, bin_mrc
 from Ais.core import progression
+import Ais.core.pretrained as pretrained
 import pyperclip
 import os
 import math
@@ -805,6 +806,7 @@ class SegmentationEditor:
             cfg.set_error(e, "Could not save dialog - see details below.")
 
     def gui_main(self):
+        SegmentationEditor._load_ready_pretrained_models()
         if True:
             imgui.push_style_color(imgui.COLOR_WINDOW_BACKGROUND, *cfg.COLOUR_PANEL_BACKGROUND)
             imgui.push_style_color(imgui.COLOR_TEXT, *cfg.COLOUR_TEXT)
@@ -3473,10 +3475,43 @@ class SegmentationEditor:
                 if imgui.menu_item("open feature library")[0]:
                     SegmentationEditor.FEATURE_LIB_OPEN = True
                 imgui.end_menu()
+            if isinstance(feature_or_model, SEModel) and imgui.begin_menu("Pretrained models"):
+                self._gui_pretrained_models_menu(feature_or_model)
+                imgui.end_menu()
             if n_cols > 1:
                 imgui.columns(1)
             imgui.pop_style_var(1)
             imgui.end_popup()
+
+    @staticmethod
+    def _gui_pretrained_models_menu(m):
+        # easymode's pretrained .scnm models, downloaded for this session only (see Ais.core.pretrained)
+        entries = pretrained.entries()
+        if entries is None:
+            imgui.menu_item("fetching list...", None, False, False)
+            return
+        if pretrained.offline():
+            imgui.menu_item("Hugging Face unreachable", None, False, False)
+        for feature, tag, repo_path in entries:
+            p = pretrained.progress(repo_path)
+            if imgui.menu_item(f"{feature} ({tag})", f"{int(p * 100)}%" if p is not None else None, False, p is None)[0]:
+                pretrained.request(repo_path, m)
+        if pretrained.offline():
+            if imgui.menu_item("retry")[0]:
+                pretrained.refresh()
+
+    @staticmethod
+    def _load_ready_pretrained_models():
+        for m, path, error in pretrained.take_ready():
+            if error is not None:
+                cfg.set_error(error, "Could not download the pretrained model - see details below.")
+                continue
+            try:
+                m.load(path)
+            except Exception as e:
+                cfg.set_error(e, "Could not load the pretrained model - see details below.")
+            finally:
+                pretrained.discard(path)
 
     def _gui_model_copy_to_annotation(self, m):
         # pick a feature to copy the model's thresholded output into; used by the model context menu
