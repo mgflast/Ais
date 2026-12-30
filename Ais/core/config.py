@@ -6,6 +6,8 @@ import sys
 import platform
 import shutil
 import json
+import time
+import uuid
 
 frozen = False
 glfw_initialized = False
@@ -109,31 +111,57 @@ def start_log():
         f.write(f"Python version: {sys.version}")
 
 
-def parse_settings():
-    # If settings file not found, copy the one from core to the right location.
-    if not os.path.exists(settings_path):
-        shutil.copy(os.path.join(root, "core", "settings.txt"), settings_path)
-    if not os.path.exists(os.path.join(os.path.dirname(settings_path), "models")):
-        os.mkdir(os.path.join(os.path.dirname(settings_path), "models"))
+def _read_settings_file():
+    """The settings on disk as a dict, or None when there is no settings file. An unreadable file is retried
+    for a second, because another process may be writing it, then ValueError is raised."""
+    for attempt in range(11):
+        if attempt > 0:
+            time.sleep(0.1)
+        try:
+            with open(settings_path, 'r') as f:
+                sdict = json.load(f)
+            if isinstance(sdict, dict):
+                return sdict
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            pass
+    raise ValueError(f"cannot read {settings_path}")
 
+
+def _write_settings_file(sdict):
+    """Write to a temporary file and swap it in, so that no process ever reads a half-written file."""
+    path = os.path.realpath(settings_path)
+    tmp_path = f"{path}.{uuid.uuid4().hex}.tmp"
     try:
-        with open(settings_path, 'r') as f:
-            sdict = json.load(f)
-    except Exception as e:
-        shutil.copy(os.path.join(root, "core", "settings.txt"), settings_path)
-        return parse_settings()
+        with open(tmp_path, 'w') as f:
+            json.dump(sdict, f, indent=2)
+        for attempt in range(20):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:  # Windows: another process has the file open
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
-    # Read settings - if any parameters are missing, insert them.
+
+def parse_settings():
+    """The settings on disk, with defaults for any that are missing. Never writes the file: every 'ais'
+    command runs this, often many at once and on different machines that share a home directory."""
+    os.makedirs(os.path.join(os.path.dirname(settings_path), "models"), exist_ok=True)
+
     with open(os.path.join(root, "core", "settings.txt"), 'r') as f:
-        default_settings = json.load(f)
-
-    for key in default_settings:
-        if key not in sdict:
-            sdict[key] = default_settings[key]
-
-    with open(settings_path, 'w') as f:
-        json.dump(sdict, f, indent=2)
-
+        sdict = json.load(f)
+    try:
+        sdict.update(_read_settings_file() or {})
+    except ValueError as e:
+        print(f"Using the default settings: {e}")
+    if sdict["POM_COMMAND_DIR"] == "":
+        sdict["POM_COMMAND_DIR"] = os.path.join(os.path.expanduser("~"), ".Ais")
     return sdict
 
 
@@ -141,10 +169,15 @@ settings = parse_settings()
 
 
 def edit_setting(key, value):
-    global settings
+    """Change one setting. The others are taken from the file, not from this process, which may have read
+    them long ago."""
     settings[key] = value
-    with open(settings_path, 'w') as f:
-        json.dump(settings, f, indent=2)
+    try:
+        on_disk = _read_settings_file() or {}
+    except ValueError:
+        on_disk = {}
+        shutil.copy(settings_path, settings_path + ".unreadable")
+    _write_settings_file({**settings, **on_disk, key: value})
     print(key, value)
 
 
@@ -198,9 +231,6 @@ def push_recent_dataset(path, cap=12):
     updated.insert(0, path)
     edit_setting(key, dedup_recent_datasets(updated)[:cap])
 
-
-if settings["POM_COMMAND_DIR"] == "":
-    edit_setting("POM_COMMAND_DIR", os.path.join(os.path.expanduser("~"), ".Ais"))
 
 class FeatureLibraryFeature:
     DEFAULT_COLOURS = [(66 / 255, 214 / 255, 164 / 255),
