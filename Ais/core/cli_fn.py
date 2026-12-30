@@ -11,6 +11,7 @@ from Ais.core.se_frame import SEFrame
 from Ais.core.se_model import SEModel
 from Ais.core.segmentation_editor import QueuedExport
 from Ais.core.normalization import global_stats, NORM_GLOBAL_MAD
+from Ais.core.zscale import z_factor, scale_volume_z, unscale_z
 import Ais.core.config as cfg
 import tensorflow as tf
 tf.get_logger().setLevel('ERROR')
@@ -243,6 +244,9 @@ def _preprocess_tomo(tomo_path, model_apix, normalization=None, data_apix=None):
         volume /= scale
     if model_apix is not None:
         volume = scale_volume_xy(volume, volume_apix / float(model_apix))
+    # Z to the 10 A slice spacing the models were trained at (-data-apix 0 disallows any rescaling)
+    if data_apix != 0.0:
+        volume = scale_volume_z(volume, z_factor(volume_apix))
     if not global_norm:   # legacy: per-slice
         for k in range(volume.shape[0]):
             sl = volume[k]
@@ -256,7 +260,7 @@ def _preprocess_tomo(tomo_path, model_apix, normalization=None, data_apix=None):
         'padding': padding,
         'volume_apix': volume_apix,
         'in_voxel_size': in_voxel_size,
-        'needs_resize': model_apix is not None,
+        'needs_resize': model_apix is not None or volume.shape[0] != original_shape[0],
     }
 
 
@@ -448,6 +452,7 @@ def _segment_tomograms(model_path, data_paths, output_dir, gpu_id, test_time_aug
         ok = False
         try:
             if prepared['needs_resize']:
+                seg = unscale_z(seg, prepared['original_shape'][0])
                 sy = prepared['original_shape'][1] / seg.shape[1]
                 sx = prepared['original_shape'][2] / seg.shape[2]
                 seg = zoom(seg, (1.0, sy, sx), order=1, prefilter=False)

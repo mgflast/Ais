@@ -8,6 +8,7 @@ from Ais.core.se_model import *
 from Ais.core.se_frame import *
 import Ais.core.se_scnt as se_scnt
 from Ais.core.normalization import global_stats, NORM_GLOBAL_MAD
+from Ais.core.zscale import z_factor, scale_volume_z, unscale_z, sample_slices
 import Ais.core.widgets as widgets
 from Ais.core.util import clamp, bin_mrc
 from Ais.core import progression
@@ -347,7 +348,8 @@ class SegmentationEditor:
             # launch the models
             for model in cfg.se_models:
                 _nrm = cfg.se_active_frame.global_norm_stats() if cfg.settings["NORMALIZATION"] == "global" else None
-                model.set_slice(cfg.se_active_frame.get_slice(model_depth=model.model_depth), cfg.se_active_frame.pixel_size, cfg.se_active_frame.get_roi_indices(), cfg.se_active_frame.data.shape, norm_stats=_nrm)
+                _zstep = 1.0 / z_factor(10.0 * cfg.se_active_frame.pixel_size) if cfg.settings["INFERENCE_ALLOW_RESCALING"] else 1.0   # stack slices 10 A apart
+                model.set_slice(cfg.se_active_frame.get_slice(model_depth=model.model_depth, z_step=_zstep), cfg.se_active_frame.pixel_size, cfg.se_active_frame.get_roi_indices(), cfg.se_active_frame.data.shape, norm_stats=_nrm)
                 if model.active and model.compiled:
                     # applying a model to a new slice: XP orb from the model's panel, and a background shape
                     progression.award_inference(model.title, model.colour, screen_xy=getattr(model, "_panel_xy", None))
@@ -5224,6 +5226,8 @@ class QueuedExport:
                 self.colour = m.colour
                 m_norm = global_stats(mrcd) if cfg.settings["NORMALIZATION"] == "global" else None
                 bottom, top = self.dataset.export_bottom, self.dataset.export_top
+                # Z at the 10 A slice spacing the models were trained at (zscale)
+                zf = z_factor(10.0 * self.dataset.pixel_size) if cfg.settings["INFERENCE_ALLOW_RESCALING"] else 1.0
                 if m.is_3d():
                     # strided-Z slab inference (like the CLI's _infer_slab): step Z by `stride` and keep
                     # each slab's central `stride` slices, so every exported slice comes from one slab
@@ -5232,22 +5236,31 @@ class QueuedExport:
                     depth = m.model_depth
                     stride = SEModel.slab_stride(depth, None, m.z_jitter // 2)
                     lead = (depth - stride) // 2
-                    z_lo, z_hi = max(0, bottom), min(top, n_slices)
-                    out = np.zeros((n_slices, rx[1] - rx[0], ry[1] - ry[0]), dtype=np.float32)   # outside the exported Z range stays 0
+                    vol = scale_volume_z(mrcd[:, rx[0]:rx[1], ry[0]:ry[1]], zf)   # the ROI, Z resampled
+                    nz = vol.shape[0]
+                    z_lo, z_hi = max(0, int(np.floor(bottom * zf))), min(int(np.ceil(top * zf)), nz)
+                    out = np.zeros((nz, rx[1] - rx[0], ry[1] - ry[0]), dtype=np.float32)   # outside the exported Z range stays 0
                     for z0 in range(z_lo - lead, z_hi - lead, stride):
                         self.check_stop_request()
-                        window = mrcd[SEModel.reflect_z(np.arange(z0, z0 + depth), n_slices), rx[0]:rx[1], ry[0]:ry[1]]
+                        window = vol[SEModel.reflect_z(np.arange(z0, z0 + depth), nz)]
                         slab = m.apply_to_slab(window, self.dataset.pixel_size, norm_stats=m_norm)   # (depth, Y, X)
                         a0, a1 = max(z0 + lead, z_lo), min(z0 + lead + stride, z_hi)
                         out[a0:a1] = np.clip(slab[a0 - z0:a1 - z0], 0.0, 1.0)
-                        n_slices_complete += stride
+                        n_slices_complete += stride / zf
                         self.process.set_progress(min([0.999, n_slices_complete / n_slices_total]))
+                    out = unscale_z(out, n_slices)
+                    out[:max(0, bottom)] = 0.0
+                    out[min(top, n_slices):] = 0.0
                     segmentations[m_idx, :, rx[0]:rx[1], ry[0]:ry[1]] = (out * 255).astype(np.uint8)
                 else:
                     for j in range(bottom, top):
                         self.check_stop_request()
-                        j_indices = np.clip(np.arange(j - m.model_depth // 2, j - m.model_depth // 2 + m.model_depth), 0, n_slices - 1)
-                        segmented_slice = m.apply_to_slice(mrcd[j_indices, rx[0]:rx[1], ry[0]:ry[1]], self.dataset.pixel_size, norm_stats=m_norm) * 255
+                        if zf == 1.0:
+                            j_indices = np.clip(np.arange(j - m.model_depth // 2, j - m.model_depth // 2 + m.model_depth), 0, n_slices - 1)
+                            stack = mrcd[j_indices, rx[0]:rx[1], ry[0]:ry[1]]
+                        else:   # slices 10 A apart around slice j, as in the live preview
+                            stack = sample_slices(lambda idx: mrcd[idx, rx[0]:rx[1], ry[0]:ry[1]], n_slices, j, m.model_depth, 1.0 / zf)
+                        segmented_slice = m.apply_to_slice(stack, self.dataset.pixel_size, norm_stats=m_norm) * 255
                         segmentations[m_idx, j, rx[0]:rx[1], ry[0]:ry[1]] = segmented_slice
                         n_slices_complete += 1
                         self.process.set_progress(min([0.999, n_slices_complete / n_slices_total]))

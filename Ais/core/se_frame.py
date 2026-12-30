@@ -2,6 +2,7 @@ from itertools import count
 import numpy as np
 import zarrfile as mrcfile   # mrcfile's API; also reads .zarr stores
 from Ais.core.volumes import threshold_for_dtype, volume_nbytes, glob_volumes, one_per_stem, find_volume
+from Ais.core.zscale import sample_slices
 from Ais.core.opengl_classes import *
 import datetime
 import Ais.core.config as cfg
@@ -154,7 +155,9 @@ class SEFrame:
         if update_texture:
             self.update_image_texture()
 
-    def get_slice(self, requested_slice=None, as_float=True, model_depth=None):
+    def get_slice(self, requested_slice=None, as_float=True, model_depth=None, z_step=1.0):
+        """z_step: spacing of the model_depth stack in tomogram slices (zscale: 10 A / pixel size);
+        a stack at any other spacing than 1 is interpolated between slices (as_float only)."""
         if requested_slice is None:
             requested_slice = self.current_slice
         requested_slice = min([max([requested_slice, 0]), self.n_slices - 1])
@@ -165,19 +168,26 @@ class SEFrame:
         self.n_slices = mrc.data.shape[0]
         if self.export_top is None:
             self.export_top = self.n_slices
+        if model_depth is not None and as_float and z_step != 1.0:
+            return sample_slices(lambda idx: SEFrame._as_float(mrc.data[idx, :, :]), self.n_slices,
+                                 requested_slice, model_depth, z_step)
         if model_depth is None:
             out_data = mrc.data[requested_slice, :, :]
         else:
             stack_indices = np.clip(np.arange(requested_slice - model_depth // 2, requested_slice - model_depth // 2 + model_depth), 0, self.n_slices - 1)
             out_data = mrc.data[stack_indices, :, :]
         if as_float:
-            target_type_dict = {np.float32: float, float: float, np.dtype('int8'): np.dtype('uint8'), np.dtype('int16'): np.dtype('float32')}
-            if out_data.dtype not in target_type_dict:
-                target_type = float
-            else:
-                target_type = target_type_dict[out_data.dtype]
-            out_data = np.array(out_data.astype(target_type, copy=False), dtype=float)
+            out_data = SEFrame._as_float(out_data)
         return out_data
+
+    @staticmethod
+    def _as_float(out_data):
+        target_type_dict = {np.float32: float, float: float, np.dtype('int8'): np.dtype('uint8'), np.dtype('int16'): np.dtype('float32')}
+        if out_data.dtype not in target_type_dict:
+            target_type = float
+        else:
+            target_type = target_type_dict[out_data.dtype]
+        return np.array(out_data.astype(target_type, copy=False), dtype=float)
 
     def global_norm_stats(self):
         # whole-tomogram (center, scale), from 32 slices; cached, recomputed on path change
