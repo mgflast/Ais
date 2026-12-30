@@ -825,15 +825,27 @@ class SEModel:
         return out_image[plw:plw + w, plh:plh + h]   # crop the reflect padding back off
 
     @staticmethod
-    def slab_stride(depth, z_stride=None, jitter_half=0):
-        """Z step between consecutive slabs of a 3D model = how many (central) slices each slab
-        contributes. Default depth // 2. Never more than the depth, nor than the range of output
-        positions that training supervised ([centre +/- jitter_half]; outside it the output is
-        garbage). A model trained without jitter (jitter_half 0) is not restricted that way."""
-        stride = depth // 2 if z_stride is None else int(z_stride)
-        if jitter_half > 0:
-            stride = min(stride, 2 * int(jitter_half))
-        return max(1, min(stride, int(depth)))
+    def slab_plan(depth, z_stride=None, jitter_half=0):
+        """How the slabs of a 3D model are laid out in Z: (lead, step, weights). Slabs start `step`
+        slices apart; each contributes output positions [lead, lead + len(weights)), weighted with a
+        linear ramp over the slices it shares with its neighbours, so there is no jump where one slab
+        hands over to the next. Divide by the summed weights.
+
+        Only output positions that training supervised contribute (outside them the output is garbage).
+        The step is z_stride (default depth // 2) if there are enough trained positions to overlap on
+        top of that, else smaller. A model trained without jitter only learned its centre slice well:
+        there is nothing to blend with, so its slabs do not overlap."""
+        depth, jitter = int(depth), 2 * int(jitter_half)
+        stride = max(1, min(depth // 2 if z_stride is None else int(z_stride), depth))
+        if jitter <= 0:
+            return (depth - stride) // 2, stride, np.ones(stride, dtype=np.float32)
+        first = max(0, depth // 2 - jitter // 2)       # trained positions: [centre +/- jitter_half]
+        n_trained = min(jitter, depth)
+        overlap = min(2, n_trained // 3)
+        window = min(stride + overlap, n_trained)
+        k = np.arange(window)
+        weights = np.minimum(1.0, np.minimum(k + 1, window - k) / (overlap + 1)).astype(np.float32)
+        return first + (n_trained - window) // 2, window - overlap, weights
 
     @staticmethod
     def reflect_z(indices, n):

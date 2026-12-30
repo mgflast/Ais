@@ -125,22 +125,21 @@ def _infer_slab(model, vi, depth, z_start, z_end, jitter_half=0, tile=None, over
     """Slab (3D) inference for a model that emits a full Z-slab: cover [z_start, z_end) with
     depth-`depth` slabs AND tile each slab in XY, run each tile, and stitch.
 
-    In Z, slabs step by `stride` slices and each contributes only its central `stride` slices, so
-    every output slice comes from exactly one slab, where it sits as far from the slab's top and
-    bottom (zero-padded, one-sided context) as the stride allows: stride 8 at depth 24 keeps the
-    middle 8, with 8 slices of context on either side. The stride is the model's depth // 2 unless
-    z_stride is given, and is capped by SEModel.slab_stride to the output positions that training
-    supervised. Slabs that reach past the top or bottom of the volume are filled by reflection.
+    In Z, each slab contributes only its central slices, away from its top and bottom (zero-padded,
+    one-sided context), and neighbouring slabs are blended over the few slices they share. The layout
+    comes from SEModel.slab_plan: slabs step by z_stride (default: the model's depth // 2), or less
+    if the output positions that training supervised leave no room to overlap otherwise. Slabs that
+    reach past the top or bottom of the volume are filled by reflection.
 
     In XY only each tile's centre contributes, its `overlap` border being covered by the
     neighbouring tile's centre (same scheme as the GUI's boxes_to_slice). One tile per model call.
     tile < 0 disables XY tiling: the whole plane goes through in one piece, as it used to.
     vi is (Z, Y, X); slices outside [z_start, z_end) are left at 0."""
     nz, ny, nx = vi.shape
-    stride = SEModel.slab_stride(depth, z_stride, jitter_half)
-    lead = (depth - stride) // 2                      # slab index of the first slice it contributes
+    lead, step, w = SEModel.slab_plan(depth, z_stride, jitter_half)   # lead: slab index of the first slice it contributes
     z_start, z_end = max(0, z_start), min(z_end, nz)
-    starts = list(range(z_start - lead, z_end - lead, stride))   # slab z0; may lie outside the volume
+    # slab z0; may lie outside the volume. The first slices are blended too, hence the earlier start
+    starts = list(range(z_start - lead - (len(w) - step), z_end - lead, step))
 
     # ---- XY tiling: reflect-pad so boundary tiles see real context, then cover the padded plane
     # with tile-sized windows. vi arrives already padded by _pad_volume; `context` adds the border
@@ -186,19 +185,20 @@ def _infer_slab(model, vi, depth, z_start, z_end, jitter_half=0, tile=None, over
             for y0 in _tile_starts(py, ty, ty - 2 * margin)
             for x0 in _tile_starts(px, tx, tx - 2 * margin)]
 
-    # every XY tile runs for every Z slab and each slice belongs to one slab, so the coverage
-    # count depends on (y, x) only
+    # every XY tile runs for every Z slab, so coverage separates: cnt[z,y,x] = cnt_z[z] * cnt_xy[y,x]
     acc = np.zeros_like(vi, dtype=np.float32)
+    cnt_z = np.zeros(nz, dtype=np.float32)
     cnt_xy = np.zeros((ny, nx), dtype=np.float32)
-    seen_xy = set()
+    seen_z, seen_xy = set(), set()
 
     for z0, y0, x0 in jobs:
         slab = _padded_slab(z0)[:, y0:y0 + ty, x0:x0 + tx]
         inp = np.transpose(slab, (1, 2, 0))[np.newaxis, ..., np.newaxis]   # (1, tile, tile, depth, 1)
         out = np.squeeze(model(inp, training=False).numpy(), axis=(0, -1))   # (tile, tile, depth)
 
-        # volume slices this slab contributes: its central `stride`, clipped to the requested range
-        a0, a1 = max(z0 + lead, z_start), min(z0 + lead + stride, z_end)
+        # volume slices this slab contributes, clipped to the requested range, and their weights
+        a0, a1 = max(z0 + lead, z_start), min(z0 + lead + len(w), z_end)
+        wz = w[a0 - z0 - lead:a1 - z0 - lead]
         # tile spans padded rows [y0, y0+tile) -> unpadded [y0-ply, ...); clip to the real plane
         oy, ox = y0 - ply, x0 - plx
         sy0, sy1 = max(0, oy), min(ny, oy + ty)
@@ -208,15 +208,20 @@ def _infer_slab(model, vi, depth, z_start, z_end, jitter_half=0, tile=None, over
         ty0, tx0 = sy0 - oy, sx0 - ox
         m = mask[ty0:ty0 + (sy1 - sy0), tx0:tx0 + (sx1 - sx0)]
         o = np.transpose(out, (2, 0, 1))[a0 - z0:a1 - z0, ty0:ty0 + (sy1 - sy0), tx0:tx0 + (sx1 - sx0)]
-        acc[a0:a1, sy0:sy1, sx0:sx1] += m[None, :, :] * o
-        # each distinct tile contributes to the count exactly once, though it recurs across slabs
+        acc[a0:a1, sy0:sy1, sx0:sx1] += wz[:, None, None] * m[None, :, :] * o
+        # each distinct tile / slab start contributes to its count exactly once, even though the
+        # same z0 recurs across tiles and the same tile across slabs
+        if z0 not in seen_z:
+            cnt_z[a0:a1] += wz
+            seen_z.add(z0)
         if (y0, x0) not in seen_xy:
             cnt_xy[sy0:sy1, sx0:sx1] += m
             seen_xy.add((y0, x0))
 
     si = np.zeros_like(vi, dtype=np.float32)
     for z in range(z_start, z_end):   # per-slice, so the (nz, ny, nx) denominator is never materialised
-        np.divide(acc[z], cnt_xy, out=si[z], where=cnt_xy > 0)
+        dz = cnt_z[z] * cnt_xy
+        np.divide(acc[z], dz, out=si[z], where=dz > 0)
     return si
 
 

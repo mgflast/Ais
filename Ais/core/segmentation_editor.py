@@ -5229,25 +5229,27 @@ class QueuedExport:
                 # Z at the 10 A slice spacing the models were trained at (zscale)
                 zf = z_factor(10.0 * self.dataset.pixel_size) if cfg.settings["INFERENCE_ALLOW_RESCALING"] else 1.0
                 if m.is_3d():
-                    # strided-Z slab inference (like the CLI's _infer_slab): step Z by `stride` and keep
-                    # each slab's central `stride` slices, so every exported slice comes from one slab
-                    # in which it sits away from the slab's top and bottom. Slabs reaching past the
-                    # ends of the volume are filled by reflection.
+                    # strided-Z slab inference (like the CLI's _infer_slab): keep each slab's central
+                    # slices, away from its top and bottom, and blend neighbouring slabs over the
+                    # slices they share. Slabs reaching past the ends of the volume are filled by reflection.
                     depth = m.model_depth
-                    stride = SEModel.slab_stride(depth, None, m.z_jitter // 2)
-                    lead = (depth - stride) // 2
+                    lead, step, w = SEModel.slab_plan(depth, None, m.z_jitter // 2)
                     vol = scale_volume_z(mrcd[:, rx[0]:rx[1], ry[0]:ry[1]], zf)   # the ROI, Z resampled
                     nz = vol.shape[0]
                     z_lo, z_hi = max(0, int(np.floor(bottom * zf))), min(int(np.ceil(top * zf)), nz)
                     out = np.zeros((nz, rx[1] - rx[0], ry[1] - ry[0]), dtype=np.float32)   # outside the exported Z range stays 0
-                    for z0 in range(z_lo - lead, z_hi - lead, stride):
+                    wgt = np.zeros(nz, dtype=np.float32)
+                    for z0 in range(z_lo - lead - (len(w) - step), z_hi - lead, step):
                         self.check_stop_request()
                         window = vol[SEModel.reflect_z(np.arange(z0, z0 + depth), nz)]
                         slab = m.apply_to_slab(window, self.dataset.pixel_size, norm_stats=m_norm)   # (depth, Y, X)
-                        a0, a1 = max(z0 + lead, z_lo), min(z0 + lead + stride, z_hi)
-                        out[a0:a1] = np.clip(slab[a0 - z0:a1 - z0], 0.0, 1.0)
-                        n_slices_complete += stride / zf
+                        a0, a1 = max(z0 + lead, z_lo), min(z0 + lead + len(w), z_hi)
+                        wz = w[a0 - z0 - lead:a1 - z0 - lead]
+                        out[a0:a1] += wz[:, None, None] * np.clip(slab[a0 - z0:a1 - z0], 0.0, 1.0)
+                        wgt[a0:a1] += wz
+                        n_slices_complete += step / zf
                         self.process.set_progress(min([0.999, n_slices_complete / n_slices_total]))
+                    out[z_lo:z_hi] /= wgt[z_lo:z_hi, None, None]
                     out = unscale_z(out, n_slices)
                     out[:max(0, bottom)] = 0.0
                     out[min(top, n_slices):] = 0.0
