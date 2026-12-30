@@ -7,7 +7,7 @@ import shutil
 # python setup.py sdist
 # twine upload dist/*
 
-VERSION = '1.2.47'
+VERSION = '1.2.48'
 
 with open("README.md", "r", encoding="utf-8") as f:
     long_description = f.read()
