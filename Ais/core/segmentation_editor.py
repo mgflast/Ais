@@ -1464,13 +1464,10 @@ class SegmentationEditor:
                             imgui.push_style_var(imgui.STYLE_FRAME_PADDING, (0, 0))
 
                             imgui.set_next_item_width(cw)
-                            _, m.epochs = imgui.slider_int("##epochs", m.epochs, 1, 50, f"{m.epochs} epoch"+("s" if m.epochs>1 else ""))
-                            imgui.push_item_width((cw - 7) / 2)
+                            _, m.epochs = imgui.slider_int("##epochs", m.epochs, 1, 1000, f"{m.epochs} epoch"+("s" if m.epochs>1 else ""))
+                            imgui.set_next_item_width(cw)
                             #_, m.excess_negative = imgui.slider_int("##excessnegative", m.excess_negative, 0, 100, f"+{m.excess_negative}%% negatives")
                             _, m.batch_size = imgui.slider_int("##batchs", m.batch_size, 1, 128, f"{m.batch_size} batch size")
-                            imgui.same_line()
-                            _, m.n_copies = imgui.slider_int("##copies", m.n_copies, 1, 10, f"{m.n_copies} copies")
-                            imgui.pop_item_width()
                             imgui.pop_style_var(1)
                             imgui.push_style_var(imgui.STYLE_FRAME_PADDING, (0, 2))
 

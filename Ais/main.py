@@ -127,9 +127,8 @@ def main():
     train_parser.add_argument('-t', '--training_data', required=False, type=str, nargs='+', help="Path(s) to the training data: .scnt file(s), or the directory of an unpacked .scnt. Multiple may be given, e.g. '-t a.scnt b.scnt'; their samples are pooled during training. All files must share the same box size and depth.")
     train_parser.add_argument('-ou', '--output_directory', required=False, type=str, default='.', help="Directory to save the output")
     train_parser.add_argument('-gpu', '--gpus', required=False, default="0", type=str, help="Comma-separated list of GPU IDs to use (e.g., 0,1,4,5)")
-    train_parser.add_argument('-e', '--epochs', required=False, type=int, default=50, help="Number of epochs to train the model for (default: 50).")
+    train_parser.add_argument('-e', '--epochs', required=False, type=int, default=400, help="Number of epochs to train the model for (default: 400).")
     train_parser.add_argument('-b', '--batch_size', required=False, type=int, default=32, help="Batch size to use during training (default: 32).")
-    train_parser.add_argument('-c', '--copies', required=False, type=int, default=8, help="Number of augmented versions of the input images to include in the training data (all samples in different orientations). Default 8 (which would be the eight permutations of 90 degree rotations + horizontal flips; An argument >8 would include randomly rotated versions of the input images). If training data is 2.5D, augmentations 8 - 16 also include a flip in Z.")
     train_parser.add_argument('-r', '--rate', required=False, type=float, default=1e-3,help="Learning rate (default 1e-3)")
     train_parser.add_argument('-augment', required=False, action='store_true', help="If set, use extra scaling, contrast, brightness, noise, blurring, gamma, and negative-blending augmentations.")
     train_parser.add_argument('--filament', required=False, type=float, default=None, help="Filament diameter (px). If set, training labels are rewritten as soft tubes of this diameter centred on the skeleton of the annotation - only the drawn centerline matters then, not the drawn width.")
@@ -174,6 +173,8 @@ def main():
     #     audit_parser.add_argument('--skip', action='store_true', help="Skip processing, reuse existing results, just launch the app")
 
     args, unknown = parser.parse_known_args()
+    if args.command == 'train' and any(u.startswith(('-c', '--copies')) for u in unknown):
+        train_parser.error("-c/--copies no longer exists: one epoch is now one pass over the data. To train as long as before, multiply -e by the number of copies (the default was 8).")
     if args.command is None:
         run_ais()
     else:
@@ -236,7 +237,6 @@ def main():
                                    architecture=args.model_architecture,
                                    epochs=args.epochs,
                                    batch_size=args.batch_size,
-                                   copies=args.copies,
                                    model_path=args.model_path,
                                    gpus=args.gpus,
                                    rate=args.rate,

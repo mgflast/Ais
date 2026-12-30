@@ -43,13 +43,13 @@ Training can be interrupted at any time, and you can continue training a saved m
 
 ## Training parameters
 
-The defaults are generally fine. In the training panel you can adjust the number of epochs, the batch size, and the number of augmented copies per input image used per epoch. See [`ais train`](../cli/reference.md#ais-train) for the full list of flags.
+The defaults are generally fine. In the training panel you can adjust the number of epochs and the batch size. See [`ais train`](../cli/reference.md#ais-train) for the full list of flags.
 
 ??? question "Epochs"
-    How many times the network sees the whole dataset. ~25 is a good start. Too few and it underfits; too many and it may overfit — see [Assessing model performance](assessing_performance.md).
+    How many times the network sees the whole dataset. The default of 400 is a good start. Too few and it underfits; too many and it may overfit — see [Assessing model performance](assessing_performance.md).
 
-??? question "Batch size, copies & augmentation"
-    Batch size (default 32) is usually fine. "Copies" sets how many augmented — rotated and flipped — versions of each positive patch are used; the default of 8 covers the eight 90° rotations and flips, and values larger than 8 add randomly rotated copies as well. On GPUs with less memory, or when using a large box size, you may need to reduce the batch size — GPU memory use scales roughly with batch size × box size².
+??? question "Batch size"
+    Batch size (default 32) is usually fine. On GPUs with less memory, or when using a large box size, you may need to reduce the batch size — GPU memory use scales roughly with batch size × box size².
 
 ??? question "Learning rate"
     The learning rate (default 1e-3, Adam optimizer) rarely needs changing; you can set it under Settings > Model settings > Learning rate. Lower it a little when you have a very large training dataset. You can also raise it to make training progress faster — but too high a rate can make training unstable and actually give worse results, so change it in small steps.

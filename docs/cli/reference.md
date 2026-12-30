@@ -47,7 +47,7 @@ Each `.scns` file remembers the path of the tomogram it was annotated on, so the
 Train a segmentation network on one or more training datasets (`.scnt` files from [`ais extract`](#ais-extract)). The trained model is saved as an `.scnm` file.
 
 ```
-ais train -t <training_data...> -ou <output_directory> -gpu <gpu_ids> -a <architecture> [-name <model_name>] [-e <epochs>] [-b <batch_size>] [-c <copies>] [-r <rate>] [-m <model_path>] [-augment] [--xla] [-models]
+ais train -t <training_data...> -ou <output_directory> -gpu <gpu_ids> -a <architecture> [-name <model_name>] [-e <epochs>] [-b <batch_size>] [-r <rate>] [-m <model_path>] [-augment] [--xla] [-models]
 ```
 
 ### Options
@@ -59,9 +59,8 @@ ais train -t <training_data...> -ou <output_directory> -gpu <gpu_ids> -a <archit
 | `-gpu`, `--gpus` | Comma-separated GPU IDs, e.g. `0,1,2,3`. Default `0`. On macOS this option is not requred and has no effect (no multi-GPU training). |
 | `-a`, `--model_architecture` | Which architecture to train — its index or its title, e.g. `10` or `'VGGNet M'`. Run `ais train -models` to print a list of available architectures. |
 | `-name`, `--model_name` | Model name. Saved as `output_directory/{name}.scnm`. |
-| `-e`, `--epochs` | Number of epochs. Default 50. |
+| `-e`, `--epochs` | Number of epochs. Default 400. |
 | `-b`, `--batch_size` | Batch size. Default 32. |
-| `-c`, `--copies` | Number of augmented copies of each input image served per epoch. Augmentations include rotations (0, 90, 180, 270 degrees) (for `-c 1` to `-c 4`), flipped and rotated copies (`-c 5` to `-c 8`), and copies randomly rotated around the Z axis (`-c >8`). For 2.5D or 3D data, `-c 9` to `-c 16` additionally include a rotation around the X axis (and not the random rotation around Z). |
 | `-r`, `--rate` | Learning rate. Default 1e-3. |
 | `-m`, `--model_path` | Continue training from a saved `.scnm`. Overrides `-a`, because the saved weights only work for the architecture they represent. |
 | `--filament` | Filament diameter (px). If set, training labels are rewritten as soft tubes of this diameter centred on the skeleton of the annotation — only the drawn centerline matters then, not the drawn width. |
@@ -102,7 +101,7 @@ ais train -t training_data/128x128x1_Membrane.scnt -name Membrane -ou models -gp
 With more settings — a lower learning rate, more epochs, and the extra augmentations:
 
 ```
-ais train -t training_data/128x128x1_Membrane.scnt -name Membrane -ou models -gpu 0,1,2,3 -a 10 -e 100 -r 1e-4 -augment
+ais train -t training_data/128x128x1_Membrane.scnt -name Membrane -ou models -gpu 0,1,2,3 -a 10 -e 800 -r 1e-4 -augment
 ```
 
 ## `ais segment`

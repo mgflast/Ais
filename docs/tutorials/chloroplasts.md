@@ -75,7 +75,7 @@ Training via the command line with `ais train` is also a bit more versatile and 
 Use the command below to train a network. Note the `-gpu 0,1,2,3` argument - if you have more or fewer GPUs, adapt the list of numbers to your case. With four A100 GPUs (which is total overkill for this training run, by the way; a simple laptop GPU would have also worked) the training completed in 90 seconds.
 
 ```
-ais train -a 'UNet M' -t 128x128x1_40.00Apx_Chloroplast.scnt -gpu 0,1,2,3 -name Chloroplast -augment -e 70
+ais train -a 'UNet M' -t 128x128x1_40.00Apx_Chloroplast.scnt -gpu 0,1,2,3 -name Chloroplast -augment -e 560
 ```
 
 Testing this model on some unseen tomograms, we can see that it already produces useful output. It just needs a little bit of polishing.
@@ -119,7 +119,7 @@ There are no major differences between 2D and 2.5D networks, but true 3D network
 Let's try to train a 3D network to segment chloroplasts using the training data that we extracted with `--box-depth 16`. Note that the annotations for these training samples are still in 2D only - you don't need to annotate all 16 slices. We can train a 3D network using just 2D supervision (augmentations during training ensure that the 3D convolutions still learn something meaningful):
 
 ```
-ais train -a 'ezm-3d-L' -t 128x128x16_40.00Apx_Chloroplast.scnt -gpu 0,1,2,3 -e 100 -augment -name Chloroplast
+ais train -a 'ezm-3d-L' -t 128x128x16_40.00Apx_Chloroplast.scnt -gpu 0,1,2,3 -e 800 -augment -name Chloroplast
 ```
 
 Using 4 A100 GPUs, this took around 30 minutes.
@@ -188,7 +188,7 @@ ais extract --features Chloroplast --data_directory tomograms/ --output_director
 And rather than training a new model from scratch, we use the previous model as the starting point - most of the training data is still the same, anyway:
 
 ```
-ais train -m Chloroplast.scnm -t 128x128x16_40.00Apx_Chloroplast.scnt -gpu 0,1,2,3 -e 50 -augment -name Chloroplast_v2
+ais train -m Chloroplast.scnm -t 128x128x16_40.00Apx_Chloroplast.scnt -gpu 0,1,2,3 -e 400 -augment -name Chloroplast_v2
 ```
 
 And after about 15 minutes of training, let's segment for the last time. We'll set the test-time augmentation (`tta`) count to 4 this time - if you want to compare the new and previous model more directly, leave it at 1 as before:

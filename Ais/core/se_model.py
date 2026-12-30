@@ -363,7 +363,7 @@ class SEModel:
         self.model = None
         self.model_enum = SEModel.DEFAULT_MODEL_ENUM
         self.arch = None   # architecture title as stored in the model file; the enum is only the library pick for new models
-        self.epochs = 50
+        self.epochs = 400
         self.batch_size = 32
         self.train_data_path = "(path to training dataset)"
         self.active = True
@@ -377,7 +377,6 @@ class SEModel:
         self.background_process_train = None
         self.background_process_apply = None
         self.n_parameters = 0
-        self.n_copies = 10
         self.excess_negative = -100
         self.info = ""
         self.info_short = ""
@@ -441,7 +440,7 @@ class SEModel:
                 'overlap': self.overlap,
                 'active_tab': self.active_tab,
                 'n_parameters': self.n_parameters,
-                'n_copies': self.n_copies,
+                'n_copies': 1,   # Ais up to 1.2.46 cannot load a model without it
                 'info': self.info,
                 'info_short': self.info_short,
                 'excess_negative': self.excess_negative,
@@ -520,7 +519,7 @@ class SEModel:
                     arch = SEModel.LEGACY_MODEL_ENUM[metadata['model_enum']]
                 self.arch = arch
                 self.model_enum = SEModel.AVAILABLE_MODELS.index(arch) if arch in SEModel.AVAILABLE_MODELS else SEModel.DEFAULT_MODEL_ENUM
-                self.epochs = metadata['epochs']
+                self.epochs = metadata['epochs'] * metadata.get('n_copies', 1)   # Ais up to 1.2.46: each epoch was n_copies passes over the data
                 self.batch_size = metadata['batch_size']
                 self.active = metadata['active']
                 self.blend = metadata['blend']
@@ -530,7 +529,6 @@ class SEModel:
                 self.overlap = metadata['overlap']
                 self.active_tab = metadata['active_tab']
                 self.n_parameters = metadata['n_parameters']
-                self.n_copies = metadata['n_copies']
                 self.info = metadata['info']
                 self.info_short = metadata['info_short']
                 self.excess_negative = metadata['excess_negative']
@@ -648,9 +646,8 @@ class SEModel:
                     'apix': float(loader.apix),
                     'epochs': int(self.epochs),
                     'batch_size': int(loader.batch_size),
-                    'steps_per_epoch': int(training_steps * self.n_copies),
+                    'steps_per_epoch': int(training_steps),
                     'learning_rate': float(learning_rate),
-                    'copies': int(self.n_copies),
                     'excess_negative': self.excess_negative,
                     'validation_split': float(validation_split),
                     'extra_augmentations': bool(extra_augmentations),
@@ -662,12 +659,12 @@ class SEModel:
 
                 # the log callback goes before the external ones, so a checkpoint saved at the
                 # end of an epoch already contains that epoch's metrics.
-                callbacks = [TrainingProgressCallback(process, training_steps * self.n_copies, self.batch_size, self), StopTrainingCallback(process.stop_request), TrainingLogCallback(session)]
+                callbacks = [TrainingProgressCallback(process, training_steps, self.batch_size, self), StopTrainingCallback(process.stop_request), TrainingLogCallback(session)]
                 if not external_callbacks is None:
                     callbacks += external_callbacks
 
                 try:
-                    self.model.fit(training_generator, steps_per_epoch=training_steps * self.n_copies, validation_data=validation_generator, validation_steps=validation_steps, epochs=self.epochs, validation_freq=1, callbacks=callbacks)
+                    self.model.fit(training_generator, steps_per_epoch=training_steps, validation_data=validation_generator, validation_steps=validation_steps, epochs=self.epochs, validation_freq=1, callbacks=callbacks)
                 finally:
                     session['finished'] = datetime.datetime.now().isoformat(timespec='seconds')
                     if xla:

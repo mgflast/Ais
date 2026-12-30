@@ -728,7 +728,7 @@ def resolve_model_architecture(architecture):
     exit(1)
 
 
-def train_model(training_data, output_directory, architecture=None, epochs=50, batch_size=32, negatives=0.0, copies=4, model_path='', gpus="0", parallel=1, rate=1e-3, name="Unnamed model", extra_augmentations=False, filament=None, xla=None, cache=None):
+def train_model(training_data, output_directory, architecture=None, epochs=400, batch_size=32, negatives=0.0, model_path='', gpus="0", parallel=1, rate=1e-3, name="Unnamed model", extra_augmentations=False, filament=None, xla=None, cache=None):
     from tensorflow.keras.callbacks import Callback
 
     architecture = resolve_model_architecture(architecture)
@@ -795,7 +795,6 @@ def train_model(training_data, output_directory, architecture=None, epochs=50, b
     model.epochs = epochs
     model.batch_size = batch_size
     model.excess_negative = int((100 * negatives) - 100)
-    model.n_copies = copies
     model.filament_diameter = filament
     # recorded in the model's training history (inside the .scnm), together with per-epoch metrics
     model.train_command = shlex.join([os.path.splitext(os.path.basename(sys.argv[0]))[0]] + sys.argv[1:])
